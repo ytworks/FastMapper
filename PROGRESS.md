@@ -27,6 +27,11 @@ Force-field setup, simulation and free-energy estimation belong to the downstrea
 
 ## Change Log
 
+### 2026-12-19 — [progress] Check pull requests and main on GitHub Actions
+
+- Added `.github/workflows/ci.yml` to run the progress guard, Ruff and CPU tests
+  on Ubuntu with Python 3.12. Real-device GPU validation remains separate.
+
 ### 2026-12-19 — [design] Share instructions and checks across agents
 
 - Codex and Claude Code share `CLAUDE.md` to keep scientific constraints and

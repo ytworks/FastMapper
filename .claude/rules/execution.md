@@ -23,7 +23,9 @@ python -m pytest -q -rs
 git diff --check
 ```
 
-The CPU suite must work offline without CUDA or nvMolKit. A skipped device test
+[GitHub Actions](../../.github/workflows/ci.yml) runs the progress, Ruff and CPU
+checks on pull requests and pushes to `main`, using Python 3.12 on Ubuntu.
+After installation, the CPU suite must work offline without CUDA or nvMolKit. A skipped device test
 means GPU execution remains unverified. For GPU changes, follow
 [the separate GPU setup](../../docs/gpu.md) and check a real device when available.
 
