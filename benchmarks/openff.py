@@ -11,6 +11,7 @@ from statistics import median
 from time import perf_counter
 from urllib.request import urlopen
 
+import numpy as np
 from rdkit import Chem, rdBase
 from rdkit.Chem import rdMolAlign
 
@@ -19,18 +20,33 @@ BASE = f"https://raw.githubusercontent.com/openforcefield/protein-ligand-benchma
 TARGETS = ("tyk2", "p38", "hif2a")
 
 
-def read_sdf(path: Path) -> dict[str, Chem.Mol]:
+def read_sdf(path: Path, *, predictions=False) -> dict[str, Chem.Mol | None]:
     molecules = {}
-    for index, mol in enumerate(Chem.SDMolSupplier(str(path), removeHs=True), 1):
-        if mol is None or not mol.GetConformer().Is3D():
+    records = Chem.SDMolSupplier(str(path), removeHs=False)
+    for index, mol in enumerate(records, 1):
+        name = (
+            records.GetItemText(index - 1).partition("\n")[0]
+            if mol is None
+            else mol.GetProp("_Name")
+        ).strip()
+        if mol is not None and (
+            not mol.GetConformer().Is3D()
+            or not np.isfinite(mol.GetConformer().GetPositions()).all()
+        ):
+            mol = None
+        if not predictions and mol is None:
             raise ValueError(f"{path} record {index} is not a valid 3D molecule")
-        name = mol.GetProp("_Name").strip()
         if not name or name in molecules:
             raise ValueError(f"{path} record {index} has a missing or duplicate ID")
         molecules[name] = mol
     if not molecules:
         raise ValueError(f"No SDF records in {path}")
     return molecules
+
+
+def _smiles(mol):
+    # Retain isotopic H and those needed to specify stereo.
+    return Chem.MolToSmiles(Chem.RemoveHs(mol))
 
 
 def prepare(folder: Path) -> dict:
@@ -49,39 +65,68 @@ def prepare(folder: Path) -> dict:
         writer = csv.writer(stream)
         writer.writerow(["ID", "SMILES"])
         for name, mol in molecules.items():
-            writer.writerow([name, Chem.MolToSmiles(mol)])
+            writer.writerow([name, _smiles(mol)])
     return {"ligands": len(molecules), "reference": reference}
+
+
+def _flag(mol, key):
+    return mol.HasProp(key) and mol.GetProp(key).strip().lower() in {"1", "true"}
+
+
+def _intermediates(known, poses, report):
+    """Only an audited, consistently labelled intermediate can add a new ID."""
+    accepted = report.get("intermediates", {}).get("accepted", [])
+    ids = {row["id"] for row in accepted}
+    marked = {i for i, m in poses.items() if m is not None and _flag(m, "Intermediate")}
+    declared = {row["id"] for row in report.get("ligands", []) if row.get("intermediate")}
+    if len(accepted) != len(ids) or not (poses.keys() - known.keys() == ids == marked == declared):
+        raise ValueError("Unexpected IDs or inconsistent intermediate declarations")
+    for row in accepted:
+        if _smiles(poses[row["id"]]) != row["smiles"]:
+            raise ValueError(f"Structure mismatch for intermediate {row['id']}")
+    return sorted(ids)
 
 
 def score(folder: Path) -> dict:
     known = read_sdf(folder / "ligands.sdf")
     path = folder / "results" / "poses.sdf"
-    poses = read_sdf(path) if path.exists() else {}
-    if unknown := poses.keys() - known.keys():
-        raise ValueError(f"Unexpected IDs in {path}: {sorted(unknown)}")
+    poses = read_sdf(path, predictions=True) if path.exists() and path.stat().st_size else {}
+    summary = path.with_name("report.json")
+    report = json.loads(summary.read_text(encoding="utf-8")) if summary.exists() else {}
+    helpers = _intermediates(known, poses, report)
+    rejected = {row["id"] for row in report.get("ligands", []) if row.get("eligible") is False}
     del known[next(iter(known))]  # Exclude the pose supplied to the pipeline.
-    missing, invalid, rmsds = [], [], []
+    problems = {"missing": [], "invalid": [], "ineligible": [], "structure_mismatch": []}
+    rmsds = []
     with (folder / "rmsd.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
         writer.writerow(["ID", "status", "heavy_atom_rmsd_angstrom"])
         for name, original in known.items():
+            mol = poses.get(name)
             if name not in poses:
-                missing.append(name)
-                writer.writerow([name, "missing", ""])
-            elif Chem.MolToSmiles(poses[name]) != Chem.MolToSmiles(original):
-                invalid.append(name)
-                writer.writerow([name, "structure_mismatch", ""])
+                status = "missing"
+            elif mol is None:
+                status = "invalid"
+            elif name in rejected or not _flag(mol, "Eligible"):
+                status = "ineligible"
+            elif _smiles(mol) != _smiles(original):
+                status = "structure_mismatch"
             else:
-                # CalcRMS considers equivalent atom permutations in the original
-                # receptor frame, without rigid alignment to the known position.
-                rmsd = rdMolAlign.CalcRMS(poses[name], original)
-                rmsds.append(rmsd)
-                writer.writerow([name, "scored", rmsd])
+                # Compare only heavy atoms in the receptor frame. CalcRMS
+                # accounts for symmetry without superposing the ligands.
+                rmsd = rdMolAlign.CalcRMS(Chem.RemoveAllHs(mol), Chem.RemoveAllHs(original))
+                if np.isfinite(rmsd):
+                    rmsds.append(rmsd)
+                    writer.writerow([name, "scored", rmsd])
+                    continue
+                status = "invalid"
+            problems[status].append(name)
+            writer.writerow([name, status, ""])
     return {
         "nonreference": len(known),
         "scored": len(rmsds),
-        "missing": missing,
-        "structure_mismatch": invalid,
+        "excluded_intermediates": helpers,
+        **problems,
         "under_2_angstrom": sum(r < 2 for r in rmsds),
         "median_angstrom": median(rmsds) if rmsds else None,
     }
@@ -106,14 +151,17 @@ def mcs(folder: Path, repeats: int) -> dict:
                 results[mode] = search.results
                 run[mode] = {
                     "seconds": elapsed,
-                    "timeouts": sum(r.timeout for r in search.results.values()),
+                    "timeouts": sum(r.any_timeout for r in search.results.values()),
+                    "adopted_timeouts": sum(
+                        r.timeout and bool(r.options) for r in search.results.values()
+                    ),
                     "empty": sum(not r.options for r in search.results.values()),
                     "retried": sum(r.retried for r in search.results.values()),
                 }
             comparable = [
                 (base, results["adaptive"][p])
                 for p, base in results["unseeded"].items()
-                if not base.timeout
+                if not base.any_timeout
             ]
             run["unseeded_completed"] = len(comparable)
             run["same_size"] = sum(a.size == b.size for a, b in comparable)

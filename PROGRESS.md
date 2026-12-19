@@ -7,25 +7,41 @@ See the [log rules](.claude/rules/progress-log.md) and [archive](docs/progress/a
 FastMapper prepares sparse RBFE networks from an ID/SMILES CSV, one bound reference
 SDF and a receptor PDB. It aims to reduce the number of transformations while keeping
 chemical correspondence, pocket fit and enough redundant paths for diagnostics.
-The deliverables are poses, pair SDFs, heavy-atom maps and an auditable network.
-Force-field setup, simulation and free-energy estimation belong to the downstream engine.
+The deliverables include all-atom poses, heavy and full atom maps and an auditable
+network. Optional engine environments prepare and smoke-test runnable jobs.
+Production simulations and free-energy estimation belong to the downstream engine.
 
 ## Current Status
 
-- Version 0.1.0. The Python CLI supports CPU RDKit and optional NVIDIA nvMolKit
-  candidate searches. Read the [README](README.md) for inputs, budgets and output formats.
-- CPU checks on macOS arm64 with Python 3.12.15 and RDKit 2026.09.3 passed.
-  GPU interface and fallback tests use mocks. The [real-device test](docs/gpu.md)
-  and GPU performance remain unverified.
-- [OpenFF development benchmark](benchmarks/README.md) covered 79 ligands and
-  1,150 possible pairs. With 4 workers and default settings, 73 of 76 held-out
-  poses were within 2 Å. The 84 selected edges formed 1 component for TYK2,
-  4 for p38 and 8 for HIF2α. The latter two networks remain disconnected.
-- Open questions include recovery of difficult connections without weakening
-  chemistry and validation on independent series. No measured ΔΔG accuracy yet.
-  Automatic intermediate generation is outside the current implementation.
+- Version 0.2.0. See [the CLI guide](README.md) for CPU RDKit, optional nvMolKit,
+  intermediate selection, schema 2, engine preparation and output conventions.
+- [All-atom RBFE preparation](docs/plans/2026-12-19-all-atom-rbfe.md) is in native
+  validation. All 14 PR review issues have corresponding fixes or documentation.
+- [OpenFF development series](benchmarks/README.md) on macOS arm64 with Python
+  3.12.15 and RDKit 2026.09.3. Of 76 held-out poses, 73 had RMSD below 2 Å.
+  With 84 pairs as in 0.1, component counts fell from 1/4/8 to 1/1/3 for TYK2,
+  p38 and HIF2α. Defaults spend 88 pairs, with 11 independent cycles.
+  The 1,150-pair CPU MCS comparison is separate from sparse planning.
+- [OpenFE](docs/openfe.md) and [cuFEP](docs/cufep.md) passed real CPU tests on
+  synthetic systems. Full-series validation is underway. Rejected mappings can
+  change the final network per engine. Inspect each report before production.
+- HIF2α remains split. Virtual molecules need protonation and pose review. No
+  independent validation or ΔΔG measurements. Updated nvMolKit code has mock
+  coverage. Real-device retesting and GPU performance remain pending.
 
 ## Change Log
+
+### 2026-12-19 — [progress] Prepare all-atom networks and native engines
+
+- Fixed stereo, symmetry, pose and file handling issues from PR 1. Added schema 2,
+  fixed-budget intermediates and engine validation. See `benchmarks/README.md`.
+- OpenFE 1.13.0 and cuFEP built both legs and ran short CPU dynamics locally.
+  Full-series checks continue. The updated GPU path awaits device validation.
+
+### 2026-12-19 — [design] Plan all-atom preparation and engine checks
+
+- See [the approved plan](docs/plans/2026-12-19-all-atom-rbfe.md) for the PR review,
+  fixed-budget intermediate selection and OpenFE/cuFEP validation.
 
 ### 2026-12-19 — [progress] Check pull requests and main on GitHub Actions
 

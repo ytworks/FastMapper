@@ -5,18 +5,149 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from concurrent.futures import Executor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 
+import numpy as np
 from rdkit import Chem
 from rdkit.Chem import rdFMCS
 from rdkit.Chem.Scaffolds.MurckoScaffold import MurckoScaffoldSmiles
+from scipy.optimize import linear_sum_assignment
+
+from .atoms import full_molecule
 
 Pair = tuple[int, int]
 Mapping = tuple[Pair, ...]
+_TETRA = (Chem.ChiralType.CHI_TETRAHEDRAL_CW, Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+_CIS = (Chem.BondStereo.STEREOZ, Chem.BondStereo.STEREOCIS)
+_GEOMETRIC = (*_CIS, Chem.BondStereo.STEREOE, Chem.BondStereo.STEREOTRANS)
 
 
-def fmcs(mols: list[Chem.Mol], timeout: int, seed: str = "", *, chiral: bool = False):
+def same_stereo(mol: Chem.Mol, observed: Chem.Mol) -> bool:
+    """Compare specified stereochemistry before and after 3D assignment on a copy.
+
+    The two explicit-H graphs have identical atom and bond order. RDKit can
+    choose different stereo anchors under the two perception algorithms.
+    """
+    if mol.GetNumAtoms() != observed.GetNumAtoms() or mol.GetNumBonds() != observed.GetNumBonds():
+        return False
+    for first, second in zip(mol.GetAtoms(), observed.GetAtoms()):
+        if first.GetChiralTag() in _TETRA and first.GetChiralTag() != second.GetChiralTag():
+            return False
+    for first, second in zip(mol.GetBonds(), observed.GetBonds()):
+        if first.GetStereo() not in _GEOMETRIC:
+            continue
+        if second.GetStereo() not in _GEOMETRIC:
+            return False
+        refs, others = first.GetStereoAtoms(), second.GetStereoAtoms()
+        if len(refs) != 2 or len(others) != 2:
+            return False
+        flipped = (refs[0] != others[0]) ^ (refs[1] != others[1])
+        if (first.GetStereo() in _CIS) ^ (second.GetStereo() in _CIS) ^ flipped:
+            return False
+    return True
+
+
+def _terminal_classes(mol, full):
+    """Only collapse heavy leaves interchangeable around the *same* atom."""
+    ranks = Chem.CanonicalRankAtoms(full, breakTies=False)
+    groups = defaultdict(list)
+    for atom in mol.GetAtoms():
+        if atom.GetDegree() == 1 and atom.GetAtomicNum() > 1:
+            i = atom.GetIdx()
+            groups[atom.GetNeighbors()[0].GetIdx(), ranks[i]].append(i)
+    return tuple(tuple(group) for group in groups.values() if len(group) > 1)
+
+
+def symmetry_matches(mol: Chem.Mol, query: Chem.Mol, terminals=None):
+    """Cap distinct orientations after collapsing equivalent terminal permutations."""
+    if terminals is None:
+        terminals = _terminal_classes(mol, full_molecule(mol))
+    params = Chem.SubstructMatchParameters()
+    params.uniquify = False
+    params.maxMatches = 24
+    if terminals:
+        representative = list(range(mol.GetNumAtoms()))
+        order = {}
+        for group in terminals:
+            for rank, i in enumerate(group):
+                representative[i] = group[0]
+                order[i] = rank
+        seen = set()
+
+        def distinct(_, hit):
+            key = tuple(representative[i] for i in hit)
+            if key in seen:
+                return False
+            seen.add(key)
+            return True
+
+        params.setExtraFinalCheck(distinct)
+        if hasattr(params, "setExtraAtomCheckFunc"):
+            # Break factorial branches early when this RDKit supports it.
+            # A query's first leaf can always take the first interchangeable
+            # atom on that parent, its second need use at most two, etc.
+            prior = Counter()
+            limit = {}
+            for atom in query.GetAtoms():
+                if atom.GetDegree() == 1:
+                    parent = atom.GetNeighbors()[0].GetIdx()
+                    limit[atom.GetIdx()] = prior[parent]
+                    prior[parent] += 1
+            params.setExtraAtomCheckFunc(
+                lambda q, t: order.get(t.GetIdx(), 0) <= limit.get(q.GetIdx(), 0)
+            )
+    return mol.GetSubstructMatches(query, params)
+
+
+def optimize_terminals(a: Graph, b: Graph, options, xyz_a, xyz_b, max_distance):
+    """Resolve local equivalent leaves using actual receptor-frame coordinates.
+
+    A row in each assignment is an already mapped partner. A column is any
+    chemically equivalent leaf, including unused ones in a partial group.
+    Prefer assignments that satisfy the distance cutoff, then minimize RMSD.
+    """
+    if not a.terminals and not b.terminals:
+        return tuple(options)
+
+    def assign(mapping, groups, other_groups, source, target):
+        updated = dict(mapping)
+        for group in groups:
+            partners = [updated.pop(i) for i in group if i in updated]
+            if not partners:
+                continue
+            count = len(partners)
+            # A partial MCS may leave equivalent leaves unused on *both*
+            # sides. Solve the joint k-pair assignment, allowing a switch on
+            # each side simultaneously. Never steal a leaf from another group.
+            if count < len(group):
+                for other in other_groups:
+                    if set(partners) < set(other) and set(other).isdisjoint(updated.values()):
+                        partners = list(other)
+                        break
+            d2 = np.square(source[list(group), None] - target[partners]).sum(axis=2)
+            cost = d2 + (d2 > max_distance**2) * (len(group) * d2.max() + 1)
+            if count < len(partners):
+                p, q = d2.shape
+                cost = np.pad(cost, ((0, q - count), (0, p - count)))
+                cost[p:, q:] = np.inf
+            rows, cols = linear_sum_assignment(cost)
+            updated.update(
+                (group[i], partners[j])
+                for i, j in zip(rows, cols)
+                if i < len(group) and j < len(partners)
+            )
+        return {j: i for i, j in updated.items()}
+
+    best = []
+    for opt in options:
+        swapped = assign(opt, a.terminals, b.terminals, xyz_a, xyz_b)
+        result = assign(swapped, b.terminals, a.terminals, xyz_b, xyz_a)
+        best.append(tuple(sorted(result.items())))
+    return tuple(best)
+
+
+def fmcs(mols: list[Chem.Mol], timeout: int, seed: str = ""):
     params = rdFMCS.MCSParameters()
     params.Timeout = timeout
     params.InitialSeed = seed
@@ -24,8 +155,7 @@ def fmcs(mols: list[Chem.Mol], timeout: int, seed: str = "", *, chiral: bool = F
     atoms = params.AtomCompareParameters
     atoms.MatchFormalCharge = True
     # The FMCS chiral flag can truncate identical fused rings. Check stereo
-    # against matched neighbors in _stereo_ok, including E/Z priority changes.
-    atoms.MatchChiralTag = chiral
+    # against matched neighbors in _stereo_conflicts, including E/Z priority changes.
     atoms.RingMatchesRingOnly = atoms.CompleteRingsOnly = True
     bonds = params.BondCompareParameters
     bonds.RingMatchesRingOnly = bonds.CompleteRingsOnly = True
@@ -43,6 +173,23 @@ class Graph:
         self.stereo = {}
         self.bonds = {}
         self.double = {}
+        self.potential_atoms = set()
+        self.potential_bonds = set()
+        full = full_molecule(mol)
+        self.terminals = _terminal_classes(mol, full)
+        # Negative tokens represent specific types of H on an individual
+        # neighbor list. This preserves N-H imine and isotope-defined stereo.
+        tokens = [
+            -1 - a.GetIsotope() if a.GetAtomicNum() == 1 else a.GetIdx() for a in full.GetAtoms()
+        ]
+        self.all_neighbors = []
+        for info in Chem.FindPotentialStereo(full):
+            if info.type == Chem.StereoType.Atom_Tetrahedral:
+                self.potential_atoms.add(info.centeredOn)
+            elif info.type == Chem.StereoType.Bond_Double:
+                bond = full.GetBondWithIdx(info.centeredOn)
+                i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+                self.potential_bonds.update(((i, j), (j, i)))
         rings = mol.GetRingInfo()
         for atom in mol.GetAtoms():
             i = atom.GetIdx()
@@ -56,8 +203,10 @@ class Graph:
                 )
             )
             self.neighbors.append(tuple(a.GetIdx() for a in atom.GetNeighbors()))
-            tag = atom.GetChiralTag()
-            if tag in (Chem.ChiralType.CHI_TETRAHEDRAL_CW, Chem.ChiralType.CHI_TETRAHEDRAL_CCW):
+            original = full.GetAtomWithIdx(i)
+            self.all_neighbors.append(tuple(tokens[a.GetIdx()] for a in original.GetNeighbors()))
+            tag = original.GetChiralTag()
+            if tag in _TETRA:
                 self.stereo[i] = tag
         for bond in mol.GetBonds():
             i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
@@ -65,11 +214,14 @@ class Graph:
                 bond.GetBondType(),
                 rings.NumBondRings(bond.GetIdx()),
             )
-            if bond.GetStereo() in (Chem.BondStereo.STEREOZ, Chem.BondStereo.STEREOE):
-                a, b = bond.GetStereoAtoms()
-                z = bond.GetStereo() == Chem.BondStereo.STEREOZ
+        for bond in full.GetBonds():
+            if bond.GetStereo() in _GEOMETRIC:
+                i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+                a, b = (tokens[k] for k in bond.GetStereoAtoms())
+                z = bond.GetStereo() in _CIS
                 self.double[i, j] = (a, b, z)
                 self.double[j, i] = (b, a, z)
+        self.ring_systems = {}
         self.counts = self._intact_counts()
 
     def _intact_counts(self):
@@ -94,6 +246,8 @@ class Graph:
                             stack.append(y)
                             system.add(y)
                 visited.update(system)
+                for x in system:
+                    self.ring_systems[x] = system
                 signature = tuple(sorted(self.labels[x] for x in system))
                 for atom_label in signature:
                     counts[atom_label, signature] += 1
@@ -104,53 +258,79 @@ def _odd_permutation(order: list[int]) -> bool:
     return sum(a > b for i, a in enumerate(order) for b in order[i + 1 :]) % 2 == 1
 
 
-def _stereo_ok(a: Graph, b: Graph, match: dict[int, int]) -> bool:
-    # RDKit MCS SMARTS alone can omit chiral constraints. Compare relative to
-    # the matched neighbor order, since CIP labels can change on substitution.
+def _stereo_conflicts(a: Graph, b: Graph, match: dict[int, int]) -> set[int]:
+    """Conflicting sites in A. Non-stereogenic and unspecified are distinct."""
+    bad = set()
     if not (a.stereo or b.stereo or a.double or b.double):
-        return True
+        return bad
     for i, j in match.items():
         if (i in a.stereo) != (j in b.stereo):
-            return False
+            if (i not in a.stereo and i in a.potential_atoms) or (
+                j not in b.stereo and j in b.potential_atoms
+            ):
+                bad.add(i)
+            continue
         if i in a.stereo:
-            src = a.neighbors[i]
-            dst = b.neighbors[j]
+            src = a.all_neighbors[i]
+            dst = b.all_neighbors[j]
             if len(src) != len(dst):
-                return False
-            order = [dst.index(match[n]) if n in match else -1 for n in src]
+                bad.add(i)
+                continue
+            mapped = [n if n < 0 else match.get(n) for n in src]
+            order = [dst.index(n) if n in dst else -1 for n in mapped]
             if order.count(-1) > 1:
-                return False
+                bad.add(i)
+                continue
             if -1 in order:
                 order[order.index(-1)] = next(x for x in range(len(dst)) if x not in order)
             if (a.stereo[i] != b.stereo[j]) != _odd_permutation(order):
-                return False
+                bad.add(i)
+    if not (a.double or b.double):
+        return bad
+
+    # A descriptor may change solely because a priority changed. Compare an
+    # actual pair of corresponding substituents on each side of the double bond.
+    def flipped(i, j, ref, ref1):
+        for n in a.all_neighbors[i]:
+            if n != j and n in match:
+                return (n != ref) ^ (match[n] != ref1)
+        # Imine N-H, or the only retained neighbor is an isotope-matched H.
+        for n in a.all_neighbors[i]:
+            if n < 0 and n in b.all_neighbors[match[i]]:
+                return (n != ref) ^ (n != ref1)
+        return None
+
     for (i, j), (left, right, z) in a.double.items():
         if i >= j or i not in match or j not in match:
             continue
         other = b.double.get((match[i], match[j]))
         if not other:
-            return False
+            if (match[i], match[j]) in b.potential_bonds:
+                bad.update((i, j))
+            continue
         a1, b1, z1 = other
-        x = next((n for n in a.neighbors[i] if n != j and n in match), None)
-        y = next((n for n in a.neighbors[j] if n != i and n in match), None)
-        if x is None or y is None:
-            return False
-        if z ^ z1 ^ (x != left) ^ (match[x] != a1) ^ (y != right) ^ (match[y] != b1):
-            return False
-    mapped = set(match.values())
-    return sum(i in match and j in match for i, j in a.double) == sum(
-        i in mapped and j in mapped for i, j in b.double
-    )
+        x, y = flipped(i, j, left, a1), flipped(j, i, right, b1)
+        if x is None or y is None or z ^ z1 ^ x ^ y:
+            bad.update((i, j))
+    inv = {j: i for i, j in match.items()}
+    for i, j in b.double:
+        if i < j and i in inv and j in inv:
+            pair = inv[i], inv[j]
+            if pair not in a.double and pair in a.potential_bonds:
+                bad.update(pair)
+    return bad
 
 
 def _embeddings(graph: Graph, query: Chem.Mol, ring_atoms, edges):
     # Build an induced subgraph signature. Reject broken rings even when
     # the candidate came from a relaxed GPU search or an imperfect seed.
-    hits = graph.mol.GetSubstructMatches(query, uniquify=False, maxMatches=24)
+    hits = symmetry_matches(graph.mol, query, graph.terminals)
     for hit in hits:
         if any(bool(graph.labels[i][3]) != ring for i, ring in zip(hit, ring_atoms)):
             continue
         subset = set(hit)
+        if any(not system <= subset for i, system in graph.ring_systems.items() if i in subset):
+            continue
         if sum(n in subset for i in hit for n in graph.neighbors[i]) != 2 * len(edges):
             continue
         bonds = [graph.bonds[hit[i], hit[j]] for i, j, _ in edges]
@@ -177,11 +357,70 @@ def mappings(a: Graph, b: Graph, smarts: str) -> tuple[Mapping, ...]:
         if label1 != label2:
             continue
         mapping = tuple(sorted(zip(left, right)))
-        if mapping in variants or not _stereo_ok(a, b, dict(mapping)):
+        if mapping in variants or _stereo_conflicts(a, b, dict(mapping)):
             continue
         # Prefer similar substitution patterns for the first embedding.
         variants[mapping] = sum(abs(len(a.neighbors[i]) - len(b.neighbors[j])) for i, j in mapping)
     return tuple(sorted(variants, key=lambda m: (variants[m], m)))
+
+
+def _strict_components(a: Graph, b: Graph, match: dict[int, int]):
+    """Remove conflicts and any ring systems they open until the map is stable.
+
+    This only shrinks an FMCS hit. It is a bounded recovery heuristic, not a
+    guarantee of globally maximal size. Both graphs must induce the same bonds.
+    """
+    while len(match) >= 3:
+        inv = {j: i for i, j in match.items()}
+        bad = {i for i, j in match.items() if a.labels[i] != b.labels[j]}
+        for i, j in match.items():
+            if i in a.ring_systems and not a.ring_systems[i].issubset(match):
+                bad.add(i)
+            if j in b.ring_systems and not b.ring_systems[j].issubset(inv):
+                bad.add(i)
+            for n in a.neighbors[i]:
+                if n in match and a.bonds[i, n] != b.bonds.get((j, match[n])):
+                    bad.update((i, n))
+            for n in b.neighbors[j]:
+                if n in inv and (i, inv[n]) not in a.bonds:
+                    bad.update((i, inv[n]))
+        if not bad:
+            bad = _stereo_conflicts(a, b, match)
+        if not bad:
+            break
+        for i in bad:
+            del match[i]
+
+    unseen = set(match)
+    while len(unseen) >= 3:
+        stack = [unseen.pop()]
+        component = []
+        while stack:
+            i = stack.pop()
+            component.append((i, match[i]))
+            for n in a.neighbors[i]:
+                if n in unseen:
+                    unseen.remove(n)
+                    stack.append(n)
+        if len(component) >= 3:
+            yield tuple(sorted(component))
+
+
+def _recover(a: Graph, b: Graph, smarts: str):
+    query = Chem.MolFromSmarts(smarts)
+    if query is None or query.GetNumAtoms() < 3:
+        return ()
+    best = {}
+    size = 3
+    for left, right in product(*(symmetry_matches(g.mol, query, g.terminals) for g in (a, b))):
+        for opt in _strict_components(a, b, dict(zip(left, right))):
+            if len(opt) < size:
+                continue
+            if len(opt) > size:
+                size = len(opt)
+                best.clear()
+            best[opt] = sum(abs(len(a.neighbors[i]) - len(b.neighbors[j])) for i, j in opt)
+    return tuple(sorted(best, key=lambda m: (best[m], m)))
 
 
 @dataclass(frozen=True)
@@ -190,6 +429,7 @@ class Result:
     method: str
     retried: bool = False
     timeout: bool = False
+    any_timeout: bool = False
 
     @property
     def size(self):
@@ -217,8 +457,19 @@ class Search:
         self.results: dict[Pair, Result] = {}
         self.stats = Counter()
         self.groups = [[] for _ in mols]
+        self._seeds = defaultdict(dict)
         if mode != "unseeded":
             self._series()
+
+    def extend(self, mols: list[Chem.Mol]) -> range:
+        """Append candidate ligands without invalidating earlier pair results."""
+        start = len(self.graphs)
+        self.mols = self.mols[:start] + list(mols)
+        for mol in mols:
+            self.graphs.append(Graph(mol))
+            seeds = self._seeds[Chem.GetFormalCharge(mol)]
+            self.groups.append([s for s, q in seeds.items() if mol.HasSubstructMatch(q)])
+        return range(start, len(self.graphs))
 
     def _series(self):
         buckets = defaultdict(list)
@@ -242,6 +493,8 @@ class Search:
         for ids, result in zip(groups, self.executor.map(seed, groups)):
             if result:
                 self.stats["series_seeds"] += 1
+                charge = Chem.GetFormalCharge(self.mols[ids[0]])
+                self._seeds[charge][result] = Chem.MolFromSmarts(result[1])
                 for i in ids:
                     self.groups[i].append(result)
 
@@ -256,37 +509,33 @@ class Search:
         seeds = sorted(set(self.groups[i]).intersection(self.groups[j]), reverse=True)
         seed = seeds[0][1] if seeds else ""
         mols = [a.mol, b.mol]
-        r = fmcs(mols, self.timeout, seed)
-        options = mappings(a, b, r.smartsString)
-        first = Result(options, "seeded" if seed else "unseeded", timeout=r.canceled)
+
+        def attempt(table, initial, retry=False):
+            r = fmcs(table, self.timeout, initial)
+            opts = mappings(a, b, r.smartsString)
+            method = "seeded" if initial else "unseeded"
+            if retry:
+                method = "retry_" + method
+            if not opts and r.smartsString:
+                retry = True
+                opts = _recover(a, b, r.smartsString)
+                if opts:
+                    method = "recovered"
+            return Result(opts, method, retry, r.canceled, r.canceled)
+
+        first = attempt(mols, seed)
         upper = sum((a.counts & b.counts).values())
         weak = first.size < 0.72 * upper or (
             seeds and first.size == seeds[0][0] and upper >= first.size + 4
         )
-        stereo_retry = not options and bool(a.stereo or b.stereo)
-        if not (stereo_retry or (self.mode == "adaptive" and (r.canceled or (seed and weak)))):
+        if self.mode != "adaptive" or not (first.timeout or (seed and (not first.options or weak))):
             return first
         # For an expensive unseeded search try the other molecule order.
         # For a timed-out seed prefer a different valid series seed.
-        second_seed = seeds[1][1] if r.canceled and len(seeds) > 1 else ""
-        if stereo_retry:
-            # Avoid constraining the retry to the same incompatible center.
-            # Prefer a broad core that doesn't contain a chiral atom.
-            for _, candidate in reversed(seeds):
-                q = Chem.MolFromSmarts(candidate)
-                if all(g.stereo.keys().isdisjoint(g.mol.GetSubstructMatch(q)) for g in (a, b)):
-                    second_seed = candidate
-                    break
-            retry = fmcs(mols, self.timeout, second_seed, chiral=True)
-        else:
-            retry = fmcs(mols if seed else mols[::-1], self.timeout, second_seed)
-        other = mappings(a, b, retry.smartsString)
-        if other and (not options or len(other[0]) > first.size):
-            options = other
-            method = "retry_seeded" if second_seed else "retry_unseeded"
-        else:
-            method = first.method
-        return Result(options, method, True, r.canceled or retry.canceled)
+        second_seed = seeds[1][1] if first.timeout and len(seeds) > 1 else ""
+        second = attempt(mols if seed else mols[::-1], second_seed, True)
+        best = max((first, second), key=lambda r: (r.size, not r.timeout))
+        return replace(best, retried=True, any_timeout=first.timeout or second.timeout)
 
     def evaluate(self, pairs: Iterable[Pair]):
         todo = sorted(set(pairs) - self.results.keys())
@@ -298,12 +547,16 @@ class Search:
 
             gpu = gpu_search(self.mols, todo, timeout=self.timeout)
             self.stats["gpu_requested"] += len(todo)
+        canceled = getattr(gpu, "timeouts", set())
         for pair, result in zip(
             todo, self.executor.map(self._pair, ((p, gpu.get(p)) for p in todo))
         ):
+            if pair in canceled:
+                result = replace(result, any_timeout=True)
             self.stats[result.method] += 1
             self.stats["retried"] += int(result.retried)
-            self.stats["pairs_with_timeout"] += int(result.timeout)
+            self.stats["pairs_with_timeout"] += int(result.any_timeout)
+            self.stats["adopted_timeouts"] += int(result.timeout and bool(result.options))
             self.results[pair] = result
         self.stats["unique_pairs"] = len(self.results)
 
@@ -326,9 +579,7 @@ def placement_options(a: Graph, b: Graph, timeout: int) -> tuple[Mapping, ...]:
         return ()
     q = r.queryMol
     variants = {}
-    for left, right in product(
-        *(g.mol.GetSubstructMatches(q, uniquify=False, maxMatches=24) for g in (a, b))
-    ):
+    for left, right in product(*(symmetry_matches(g.mol, q, g.terminals) for g in (a, b))):
         if any(a.labels[i][:3] != b.labels[j][:3] for i, j in zip(left, right)):
             continue
         option = tuple(sorted(zip(left, right)))

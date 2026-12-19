@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 from rdkit import Chem
 
+from .atoms import explicit, heavy_view
+
 
 @dataclass
 class Series:
@@ -20,19 +22,21 @@ class Series:
 def _validate(mol, origin):
     if (
         mol is None
-        or mol.GetNumAtoms() < 3
+        or mol.GetNumHeavyAtoms() < 3
         or len(Chem.GetMolFrags(mol)) != 1
-        or any(a.GetAtomicNum() < 2 or a.GetNumRadicalElectrons() for a in mol.GetAtoms())
+        or any(a.GetAtomicNum() == 0 or a.GetNumRadicalElectrons() for a in mol.GetAtoms())
     ):
         raise ValueError(
             f"{origin}: expected one valid, closed-shell molecule with >=3 heavy atoms"
         )
     for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() == 1 and (atom.GetFormalCharge() != 0 or atom.GetDegree() != 1):
+            raise ValueError(f"{origin}: only neutral terminal hydrogen atoms are supported")
         atom.SetAtomMapNum(0)
 
 
 def _read_reference(path):
-    with Chem.SDMolSupplier(str(path), removeHs=True) as supply:
+    with Chem.SDMolSupplier(str(path), removeHs=False) as supply:
         records = list(supply)
     if len(records) != 1:
         raise ValueError("Reference SDF must contain exactly one molecule")
@@ -46,7 +50,7 @@ def _read_reference(path):
     for bond in ref.GetBonds():
         if np.linalg.norm(xyz[bond.GetBeginAtomIdx()] - xyz[bond.GetEndAtomIdx()]) < 0.5:
             raise ValueError("Invalid reference geometry: coincident bonded atoms")
-    return ref
+    return explicit(ref)
 
 
 def read_series(csv_path: Path, sdf_path: Path, reference_id: str | None = None) -> Series:
@@ -68,9 +72,12 @@ def read_series(csv_path: Path, sdf_path: Path, reference_id: str | None = None)
                 )
             params = Chem.SmilesParserParams()
             params.parseName = False
+            params.removeHs = False
             mol = Chem.MolFromSmiles(smiles, params)
             _validate(mol, f"CSV line {reader.line_num} ({name})")
-            key = Chem.MolToSmiles(mol)
+            # Canonical working order for a stable embedding independent of SMILES traversal.
+            key = Chem.MolToSmiles(explicit(mol))
+            mol = explicit(Chem.MolFromSmiles(Chem.MolToSmiles(Chem.RemoveHs(mol)), params))
             if key in canonical:
                 aliases[name] = canonical[key]
             else:
@@ -116,4 +123,4 @@ def read_series(csv_path: Path, sdf_path: Path, reference_id: str | None = None)
             s.specified != Chem.StereoSpecified.Specified for s in Chem.FindPotentialStereo(mol)
         ):
             undefined.add(i)
-    return Series(ids, mols, idx, aliases, undefined)
+    return Series(ids, [heavy_view(m) for m in mols], idx, aliases, undefined)

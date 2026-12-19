@@ -8,6 +8,9 @@
 - Preserve the reference heavy-atom coordinates and order. Use ångströms in the PDB
   frame. Each ligand has one pose shared by all its edges. Measure overlap directly
   in this frame. Re-fitting each pair hides placement errors.
+- Preserve supplied hydrogen coordinates, isotopes and hydrogen-defined stereo in
+  the full graph. Derive a fresh heavy view after changing connectivity or positions.
+  Read the written SDF with `removeHs=False` for identity and indexing checks.
 - Keep placement-only anchors separate from the transformation map. A relaxed
   scaffold or a distal ring across a changed linker can guide a pose. Neither can
   bypass strict correspondence checks.
@@ -41,12 +44,26 @@
 - Preserve CLI outcomes. Exit 0 indicates connectivity, 3 a written partial graph
   and 2 an input or execution error. Keep existing outputs intact. Publish the
   complete staged result together.
-- Write pair SDF records in A, B order. JSON indices are zero-based positions in
-  those heavy-atom records. On each side the mapped and unmapped lists partition
-  all indices. Keep pair IDs and paths consistent across CSV, JSON and GraphML.
+- Freeze the total budget on the original forest before adding intermediates.
+  Prioritize connectivity, then improve difficult edges. Include a helper only
+  on a complete path. Apply the same chemistry and pose checks to every new edge.
+- Write pair SDF records in A, B order, heavy atoms followed by explicit H. JSON
+  indices are zero-based positions in these records. Mapped and unmapped atoms
+  partition the heavy prefix and the entire record separately. Mapped H must
+  share isotope and mapped parent. Keep IDs consistent across all formats.
 - For each checked cycle, report retained atoms and mismatches. Zero retained atoms
   give no evidence of consistency. Atom-index consistency alone says nothing about
   free-energy closure.
+
+## Engine preparation
+
+- Build complex and solvent systems for each selected pair. Only publish jobs
+  with matching heavy pairs, consistent effective H maps, finite endpoint energies
+  and checked per-ligand charges. Audit native cuFEP mappings without changing cuFEP.
+- Preserve failed and pruned pair diagnostics. Refill from eligible alternatives
+  within budget. Report residual components and excluded inputs for each engine.
+- Test representative ordinary and intermediate edges at both endpoints of both
+  legs. Keep production runs separate from preparation and smoke tests.
 
 ## Evidence
 

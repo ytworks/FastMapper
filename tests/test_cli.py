@@ -192,16 +192,90 @@ def test_cycle_check_reports_atom_permutation():
 def test_failed_minimization_is_excluded(inputs, tmp_path, monkeypatch):
     from fastmapper import planner
 
-    real = planner.generate_pose
+    real = planner.generate_poses
 
     def failed(*args, **kwargs):
-        pose, info = real(*args, **kwargs)
-        return pose, dict(info, converged=False)
+        return [(pose, dict(info, converged=False)) for pose, info in real(*args, **kwargs)]
 
-    monkeypatch.setattr(planner, "generate_pose", failed)
+    monkeypatch.setattr(planner, "generate_poses", failed)
     assert main(inputs) == 3
     report = json.loads((tmp_path / "results/report.json").read_text())
     assert report["stats"]["selected"] == 0 and len(report["isolates"]) == 4
     assert all(
         x.get("reason") == "minimization_failed" for x in report["ligands"] if x["id"] != "R"
+    )
+
+
+@pytest.mark.parametrize("flag", ["--conformers", "--timeout", "--rounds"])
+def test_excessive_numeric_input(inputs, flag, capsys):
+    assert main(inputs + [flag, str(2**65)]) == 2
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_destination_modes_and_preflight(inputs, tmp_path, monkeypatch):
+    import os
+    import stat
+
+    out = Path(inputs[7])
+    old = os.umask(0o002)
+    try:
+        assert main(inputs) == 0
+        assert stat.S_IMODE(out.stat().st_mode) == 0o775
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        shared.chmod(0o2775)
+        # Some macOS volumes ignore setgid even when explicitly requested.
+        mode = stat.S_IMODE(shared.stat().st_mode)
+        assert main(inputs[:7] + [str(shared)] + inputs[8:]) == 0
+        assert stat.S_IMODE(shared.stat().st_mode) == mode
+    finally:
+        os.umask(old)
+
+    def unexpected(*args):
+        pytest.fail("calculated before validating destination")
+
+    monkeypatch.setattr("fastmapper.cli.plan", unexpected)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(empty)
+    monkeypatch.chdir(empty)
+    for path in (".", str(link)):
+        assert main(inputs[:7] + [path] + inputs[8:]) == 2
+    assert link.is_symlink() and not list(empty.iterdir())
+
+
+def test_smiles_traversal_preserves_bis_cf3_network(inputs, tmp_path):
+    # A symmetric 3,5-bis(CF3) reference leaves two ways to place the tert-butyl.
+    # Three ligands sharing that substitution must agree on the orientation.
+    ref = "NC(=O)c1cc(C(F)(F)F)cc(C(F)(F)F)c1"
+    smiles = [ref] + [prefix + "NC(=O)c1cc(C(F)(F)F)cc(C(C)(C)C)c1" for prefix in ("", "C", "CC")]
+    mol = Chem.AddHs(Chem.MolFromSmiles(ref))
+    assert AllChem.EmbedMolecule(mol, randomSeed=77) == 0
+    with Chem.SDWriter(str(tmp_path / "ref.sdf")) as writer:
+        writer.write(mol)
+    xyz = mol.GetConformer().GetPositions()[: mol.GetNumHeavyAtoms()]
+    x, y, z = xyz[np.argmax(xyz[:, 2])]
+    (tmp_path / "pocket.pdb").write_text(
+        f"ATOM      1  CA  ALA A   1    {x:8.3f}{y:8.3f}{z + 5:8.3f}  1.00  0.00           C  \nEND\n"
+    )
+    results = []
+    for run in range(2):
+        rows = []
+        for i, text in enumerate(smiles):
+            ligand = Chem.MolFromSmiles(text)
+            if run and i:
+                text = Chem.MolToSmiles(ligand, canonical=False, rootedAtAtom=i + 2)
+            rows.append(f"lig{i},{text}")
+        (tmp_path / "input.csv").write_text("\n".join(rows))
+        destination = tmp_path / f"run-{run}"
+        args = inputs.copy()
+        args[args.index("--out") + 1] = str(destination)
+        assert main(args + ["--intermediates", "off", "--budget", "6"]) == 0
+        with (destination / "candidates.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        results.append({(r["id_a"], r["id_b"]): r["reason"] for r in rows})
+    assert len(results[0]) == 6 and results[0] == results[1]
+    assert all(
+        status == "selected" for (a, b), status in results[0].items() if "lig0" not in (a, b)
     )

@@ -6,6 +6,8 @@ import pytest
 from rdkit import Chem
 from rdkit.Chem import AllChem
 
+from fastmapper import pose as pose_module
+from fastmapper.atoms import full_molecule, heavy_view, identity
 from fastmapper.pose import assess_pose, generate_pose, read_pocket
 
 
@@ -64,6 +66,48 @@ def test_pocket_must_surround_reference(reference, tmp_path):
         read_pocket(path, reference)
 
 
+def test_md_water_and_heterogen_hydrogens_without_element(reference, tmp_path):
+    path = tmp_path / "receptor.pdb"
+    xyz = reference.GetConformer().GetPositions()[0]
+    waters = ("SOL", "SPC", "T3P", "T4P", "OPC")
+    path.write_text(
+        "".join(
+            pdb_atom(i, xyz, residue=residue, name=" OW ", symbol="O")
+            for i, residue in enumerate(waters, 1)
+        )
+        + "".join(
+            pdb_atom(i, xyz, residue="LIG", name=hydrogen, symbol="")
+            for i, hydrogen in enumerate(("HO1", "HG1", "HE2"), 6)
+        )
+        + pdb_atom(9, xyz + 3, residue="HG ", name="HG", symbol="")
+        + pdb_atom(10, xyz + 4, residue="LIG", name="HG2", symbol="Hg")
+    )
+    pocket = read_pocket(path, reference)
+    assert pocket.tree.n == 2
+    assert all(r == Chem.GetPeriodicTable().GetRvdw(80) for r in pocket.radii)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize(
+    ("first", "opposite"),
+    [
+        ("F/C=C/Cl", r"F/C=C\Cl"),
+        ("[H]/N=C(/C)c1ccccc1", r"[H]/N=C(\C)c1ccccc1"),
+    ],
+)
+def test_stereo_check_rejects_inverted_alkene_and_imine(legacy, first, opposite):
+    original = Chem.GetUseLegacyStereoPerception()
+    try:
+        Chem.SetUseLegacyStereoPerception(legacy)
+        a, b = [Chem.AddHs(Chem.MolFromSmiles(s)) for s in (first, opposite)]
+        assert AllChem.EmbedMolecule(b, randomSeed=101) == 0
+        a.AddConformer(b.GetConformer())
+        assert pose_module._stereo_ok(b)
+        assert not pose_module._stereo_ok(a)
+    finally:
+        Chem.SetUseLegacyStereoPerception(original)
+
+
 @pytest.mark.parametrize(
     ("smiles", "field"),
     [
@@ -112,6 +156,60 @@ def test_alternate_mapping_avoids_obstacle(reference, tmp_path):
     _, improved = generate_pose(mol, reference, maps, pocket, num_confs=2, seed=602)
     assert improved["clashes"] == 0
     assert improved["mapping_rank"] == 1
+
+
+@pytest.mark.parametrize("smiles", ["[H]/N=C(/C)c1ccccc1", "[2H]Cc1ccccc1"])
+def test_pose_retains_relaxed_hydrogens(reference, tmp_path, monkeypatch, smiles):
+    path = tmp_path / "receptor.pdb"
+    path.write_text(pdb_atom(1, reference.GetConformer().GetPositions()[0] + [0, 0, 5]))
+    pocket = read_pocket(path, reference)
+    mol = heavy_view(Chem.MolFromSmiles(smiles))
+    hit = mol.GetSubstructMatch(Chem.MolFromSmiles("c1ccccc1"))
+    maps = [tuple(zip(hit, range(1, 7)))]
+    relaxed = []
+    original = pose_module._relax
+
+    def capture(work, cid, *args):
+        result = original(work, cid, *args)
+        relaxed.append(work.GetConformer(cid).GetPositions())
+        return result
+
+    monkeypatch.setattr(pose_module, "_relax", capture)
+    pose, _ = generate_pose(mol, reference, maps, pocket, num_confs=1, seed=141)
+    assert identity(mol) == identity(pose)
+    full = full_molecule(pose)
+    assert full.GetNumAtoms() > pose.GetNumAtoms() == mol.GetNumAtoms()
+    np.testing.assert_allclose(full.GetConformer().GetPositions(), relaxed[0])
+    assert pose_module._stereo_ok(full)
+
+
+def test_bis_cf3_ring_flip_survives_leaf_permutations(tmp_path):
+    reference = Chem.AddHs(Chem.MolFromSmiles("NC(=O)c1cc(C(F)(F)F)cc(C(F)(F)F)c1"))
+    assert AllChem.EmbedMolecule(reference, randomSeed=903) == 0
+    AllChem.MMFFOptimizeMolecule(reference)
+    reference = Chem.RemoveHs(reference)
+    mol = Chem.MolFromSmiles("NC(=O)c1c(Cl)c(C(F)(F)F)cc(C(F)(F)F)c1")
+    hits = mol.GetSubstructMatches(reference, uniquify=False)
+    assert len(hits) == 72  # two ring orientations, each with (3!)² terminal permutations
+    maps = [tuple(zip(hit, range(len(hit)))) for hit in sorted(hits)]
+    xyz = reference.GetConformer().GetPositions()
+    ring = reference.GetRingInfo().AtomRings()[0]
+    direction = xyz[4] - xyz[list(ring)].mean(axis=0)
+    path = tmp_path / "receptor.pdb"
+    path.write_text(pdb_atom(1, xyz[4] + direction * 2.1))
+    pocket = read_pocket(path, reference)
+    opts = {"num_confs": 2, "seed": 342}
+    first, initial = generate_pose(mol, reference, maps, pocket, **opts)
+    assert initial["clashes"] == 0
+    assert initial["embedded"] == 2
+    reverse, _ = generate_pose(mol, reference, maps[::-1], pocket, **opts)
+    np.testing.assert_allclose(
+        first.GetConformer().GetPositions(), reverse.GetConformer().GetPositions(), atol=1e-6
+    )
+    candidates = pose_module.generate_poses(mol, reference, maps, pocket, **opts)
+    assert len(candidates) == 2
+    assert candidates[0][1]["pose_penalty"] == 0
+    assert candidates[1][1]["clashes"] > 0
 
 
 def test_fallback_restores_frame_after_constrained_embedding_failure(

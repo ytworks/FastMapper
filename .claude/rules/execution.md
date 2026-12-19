@@ -34,6 +34,19 @@ python -c 'from fastmapper.gpu import gpu_available; assert gpu_available()'
 python -m pytest -q -rs tests/test_gpu.py::test_gpu_real_device
 ```
 
+In the dedicated [OpenFE](../../docs/openfe.md) and [cuFEP](../../docs/cufep.md)
+environments, run the corresponding native tests. Each builds two real hybrid
+systems and runs short CPU dynamics. A mock pass does not establish engine support.
+
+```bash
+FASTMAPPER_TEST_OPENFE=1 python -m pytest -q tests/test_openfe_adapter.py::test_native_openfe_both_legs
+FASTMAPPER_TEST_CUFEP=1 python -m pytest -q tests/test_cufep_adapter.py::test_native_cufep_both_legs
+```
+
+Use `fastmapper-fep prepare` for full plan checks. Read each engine report
+before drawing conclusions about coverage. Leave production launchers idle
+unless the user requested a full simulation.
+
 ## Runs and measurements
 
 - Use a fresh output directory under `results/`. Preserve existing results and user

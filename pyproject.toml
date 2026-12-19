@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastmapper"
-version = "0.1.0"
+version = "0.2.0"
 description = "Protein-aware ligand pose transfer and sparse RBFE network planning"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,6 +21,7 @@ dev = ["pytest>=8", "ruff>=0.9"]
 
 [project.scripts]
 fastmapper = "fastmapper.cli:main"
+fastmapper-fep = "fastmapper.fep:main"
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

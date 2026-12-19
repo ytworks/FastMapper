@@ -18,6 +18,7 @@ def test_batched_gpu_candidates(monkeypatch):
             pair=pair,
             canceled=canceled,
             num_atoms=len(atoms),
+            num_bonds=len(bonds),
             atom_mapping=np.array(atoms, dtype=np.int32).reshape(-1, 2),
             bond_mapping=np.array(bonds, dtype=np.int32).reshape(-1, 2),
         )
@@ -45,6 +46,7 @@ def test_batched_gpu_candidates(monkeypatch):
         assert call["atom_compare"] == "elements" and call["bond_compare"] == "order_exact"
         assert call["match_formal_charge"] and call["ring_matches_ring_only"]
     assert set(output) == {(1, 0), (2, 2)}
+    assert output.timeouts == {(0, 1)}
     query = Chem.MolFromSmarts(output[1, 0])
     assert (query.GetNumAtoms(), query.GetNumBonds()) == (6, 5)
     assert all(mol.HasSubstructMatch(query) for mol in mols[:2])
@@ -66,6 +68,34 @@ def test_gpu_failure_is_not_silent(monkeypatch):
     monkeypatch.setattr(gpu, "_load_backend", lambda: broken_backend)
     with pytest.raises(RuntimeError, match="queue overflow"):
         gpu.gpu_search([Chem.MolFromSmiles("CC")], [(0, 0)], timeout=1)
+
+
+def test_gpu_invalid_rows_do_not_enter_rdkit(monkeypatch):
+    mols = [Chem.MolFromSmiles("CCCO") for _ in range(4)]
+    pairs = [(0, 1), (0, 2), (0, 3), (1, 2)]
+
+    def result(pair, atoms, bonds):
+        return SimpleNamespace(
+            pair=pair,
+            canceled=False,
+            num_atoms=3,
+            num_bonds=2,
+            atom_mapping=np.array(atoms),
+            bond_mapping=np.array(bonds),
+        )
+
+    def backend(*args, **kwargs):
+        atoms = [(0, 0), (1, 1), (2, 2)]
+        bonds = [(0, 0), (1, 1)]
+        return [
+            result((0, 1), [(0, 0), (1, 1), (2, 1)], bonds),
+            result((0, 2), [(0, 0), (1, 1), (5, 2)], bonds),
+            result((0, 3), atoms, [(0, 1), (1, 0)]),
+            result((1, 2), atoms, bonds),
+        ]
+
+    monkeypatch.setattr(gpu, "_load_backend", lambda: backend)
+    assert set(gpu.gpu_search(mols, pairs, timeout=2)) == {(1, 2)}
 
 
 def test_gpu_real_device():

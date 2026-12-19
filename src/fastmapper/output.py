@@ -1,8 +1,11 @@
-"""Serialize atom indices relative to the heavy-atom SDF records we write."""
+"""Serialize atom indices relative to the all-atom SDF records we write."""
 
 import csv
 import json
+import os
+import stat
 from dataclasses import asdict
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -10,9 +13,10 @@ import networkx as nx
 from rdkit import Chem, rdBase
 
 from . import __version__
+from .atoms import full_molecule, identity, partition
 from .inputs import Series
 from .planner import Plan, Settings
-from .pose import Pocket
+from .pose import _WATER, Pocket
 
 
 def _json(path, data):
@@ -23,22 +27,34 @@ def _json(path, data):
 
 def _sdf(path, records):
     with Chem.SDWriter(str(path)) as writer:
-        writer.SetProps(["FastMapper_ID", "Eligible", "Clashes", "FormalCharge"])
+        writer.SetProps(["FastMapper_ID", "Eligible", "Clashes", "FormalCharge", "Intermediate"])
         for record in records:
             writer.write(record)
 
 
 def check_destination(destination: Path):
+    if destination.is_symlink() or destination.resolve() == Path.cwd().resolve():
+        raise ValueError("Output cannot be a symlink or current directory")
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
         raise ValueError(f"Output path is not an empty directory: {destination}")
 
 
-def export(destination: Path, series: Series, pocket: Pocket, cfg: Settings, result: Plan):
+def export(
+    destination: Path, series: Series, pocket: Pocket, cfg: Settings, result: Plan, *, receptor=None
+):
+    # Python callers may still pass the unaugmented input series.
+    series = result.series
     check_destination(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent, prefix=".fastmapper-") as tmp:
-        folder = Path(tmp)
-        _write(folder, series, pocket, cfg, result)
+        folder = Path(tmp) / "publish"
+        folder.mkdir()
+        if destination.exists():
+            old = destination.stat()
+            if folder.stat().st_gid != old.st_gid:
+                os.chown(folder, -1, old.st_gid)
+            folder.chmod(stat.S_IMODE(old.st_mode))
+        _write(folder, series, pocket, cfg, result, receptor)
         check_destination(destination)
         folder.rename(destination)
 
@@ -61,9 +77,10 @@ def _cycle_checks(graph, ids, candidates):
         }
 
 
-def _write(folder, series, pocket, cfg, result):
+def _write(folder, series, pocket, cfg, result, receptor):
     (folder / "pairs").mkdir()
     ids = series.ids
+    original = result.intermediates["original_count"]
     structures = {}
     ligands = []
     for i, name in enumerate(ids):
@@ -73,13 +90,15 @@ def _write(folder, series, pocket, cfg, result):
             dict(
                 id=name,
                 charge=charge,
-                smiles=Chem.MolToSmiles(series.mols[i]),
+                smiles=identity(series.mols[i]),
+                intermediate=i >= original,
                 has_pose=i in result.poses,
                 **info,
             )
         )
         if i in result.poses:
-            pose = Chem.Mol(result.poses[i])
+            pose = full_molecule(result.poses[i])
+            pose.SetBoolProp("Intermediate", i >= original)
             pose.SetProp("_Name", name)
             pose.SetProp("FastMapper_ID", name)
             pose.SetBoolProp("Eligible", info["eligible"])
@@ -94,7 +113,10 @@ def _write(folder, series, pocket, cfg, result):
     pair_ids = {p: f"{idx:05d}" for idx, p in enumerate(result.selected, 1)}
     for i, name in enumerate(ids):
         graph.nodes[i].update(
-            ligand_id=name, charge=ligands[i]["charge"], eligible=result.metrics[i]["eligible"]
+            ligand_id=name,
+            intermediate=i >= original,
+            charge=ligands[i]["charge"],
+            eligible=result.metrics[i]["eligible"],
         )
     for pair, tag in pair_ids.items():
         graph.edges[pair].update(
@@ -103,6 +125,8 @@ def _write(folder, series, pocket, cfg, result):
     nx.write_graphml(graph, folder / "network.graphml")
     summary = {
         "version": __version__,
+        "schema_version": 2,
+        "intermediates": result.intermediates,
         "rdkit": rdBase.rdkitVersion,
         "settings": asdict(cfg),
         "reference": ids[series.ref],
@@ -118,6 +142,11 @@ def _write(folder, series, pocket, cfg, result):
         "ligands": ligands,
     }
     _json(folder / "report.json", summary)
+    with (folder / "intermediates.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=["id", "smiles", "parents"])
+        writer.writeheader()
+        for row in result.intermediates["accepted"]:
+            writer.writerow({**row, "parents": json.dumps(row["parents"], ensure_ascii=False)})
     fields = [
         "pair_id",
         "id_a",
@@ -132,6 +161,7 @@ def _write(folder, series, pocket, cfg, result):
         "method",
         "retried",
         "timeout",
+        "any_timeout",
         "bridge",
         "reason",
     ]
@@ -153,7 +183,6 @@ def _write(folder, series, pocket, cfg, result):
             audit.writerow(row)
             if not tag:
                 continue
-            left, right = zip(*mapping)
             a, b = structures[i], structures[j]
             sdf = f"pairs/{tag}.sdf"
             data = f"pairs/{tag}.json"
@@ -163,11 +192,109 @@ def _write(folder, series, pocket, cfg, result):
                 {
                     **row,
                     "index_base": 0,
-                    "atom_order": "SDF heavy atoms, records A then B",
-                    "atom_pairs": mapping,
-                    "unmapped_a": sorted(set(range(a.GetNumAtoms())) - set(left)),
-                    "unmapped_b": sorted(set(range(b.GetNumAtoms())) - set(right)),
+                    "schema_version": 2,
+                    "atom_order": "SDF records A then B, heavy atoms first followed by explicit H",
+                    **partition(a, b, mapping),
                     "formal_charge": Chem.GetFormalCharge(a),
                 },
             )
             chosen.writerow(dict(row, sdf=sdf, json=data))
+    if receptor is not None:
+        _portable(folder, receptor, pocket, structures, result, pair_ids, cfg)
+
+
+def _protein(path, target, excluded):
+    """Select one location per atom, keeping supplied protein H, ions and caps."""
+    records = {}
+    extras = set()
+    waters = set()
+    with Path(path).open(encoding="utf-8") as stream:
+        for n, line in enumerate(stream):
+            rec = line[:6].strip()
+            if rec == "ENDMDL":
+                break
+            if rec in ("CRYST1", "SSBOND", "TER"):
+                records[n] = ((), line)
+                continue
+            if rec not in ("ATOM", "HETATM"):
+                continue
+            occ = float(line[54:60].strip() or "1")
+            if occ <= 0:
+                continue
+            residue = line[17:27].strip()
+            name = line[17:20].strip().upper()
+            if name in _WATER:
+                waters.add(residue)
+                continue
+            if rec == "HETATM":
+                if residue in excluded:
+                    continue
+                if name not in {"ACE", "NME", "NA", "K", "CL"}:
+                    extras.add(residue)
+            priority = (occ, line[16] == " ", line[16] == "A")
+            key = rec, line[12:16], line[17:27]
+            if key not in records or priority > records[key][0]:
+                records[key] = (priority, line[:16] + " " + line[17:])
+    target.write_text(
+        "".join(line.rstrip() + "\n" for _, line in records.values()) + "END\n", encoding="utf-8"
+    )
+    return {
+        "water_residues_removed": sorted(waters),
+        "unsupported_heterogens": sorted(extras),
+        "excluded_ligand_residues": list(excluded),
+    }
+
+
+def _portable(folder, receptor, pocket, structures, result, pair_ids, cfg):
+    common = folder / "common"
+    common.mkdir()
+    ids = result.series.ids
+    names = {i: f"L{i + 1:05d}" for i in sorted(structures) if result.metrics[i]["eligible"]}
+    manifest = {
+        "schema_version": 2,
+        "units": "angstrom",
+        "index_base": 0,
+        "budget": result.stats["budget"],
+        "excluded_inputs": [name for i, name in enumerate(ids) if i not in names],
+        "settings": asdict(cfg),
+        "protein": _protein(receptor, common / "protein.pdb", pocket.excluded_residues),
+        "ligands": {},
+        "edges": [],
+        "alternatives": [],
+    }
+    records = []
+    for i, key in names.items():
+        mol = Chem.Mol(structures[i])
+        mol.SetProp("_Name", key)
+        records.append(mol)
+        manifest["ligands"][key] = {
+            "id": ids[i],
+            "intermediate": mol.GetBoolProp("Intermediate"),
+            "smiles": identity(result.series.mols[i]),
+            "formal_charge": Chem.GetFormalCharge(mol),
+            "undefined_stereo": i in result.series.undefined,
+        }
+    _sdf(common / "ligands.sdf", records)
+    for (i, j), row in sorted(result.candidates.items()):
+        if "quality" not in row:
+            continue
+        tag = pair_ids.get((i, j))
+        edge = {
+            "a": names[i],
+            "b": names[j],
+            "quality": row["quality"],
+            "tag": tag,
+            **partition(structures[i], structures[j], row["mapping"]),
+        }
+        if tag:
+            manifest["edges"].append(edge)
+        elif (
+            i < result.intermediates["original_count"]
+            and j < result.intermediates["original_count"]
+        ):
+            manifest["alternatives"].append(edge)
+    manifest["edges"].sort(key=lambda e: e["tag"])
+    manifest["sha256"] = {
+        f: sha256((common / f).read_bytes()).hexdigest() for f in ["protein.pdb", "ligands.sdf"]
+    }
+    _json(common / "manifest.json", manifest)

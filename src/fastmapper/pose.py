@@ -10,9 +10,12 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 from scipy.spatial import cKDTree
 
+from .atoms import full_molecule, heavy_view
+from .mcs import same_stereo
+
 _TABLE = Chem.GetPeriodicTable()
 _SYMBOLS = {_TABLE.GetElementSymbol(i): i for i in range(1, 119)}
-_WATER = {"HOH", "WAT", "DOD", "H2O", "TIP", "TP3"}
+_WATER = {"HOH", "WAT", "DOD", "H2O", "TIP", "TP3", "SOL", "SPC", "T3P", "T4P", "OPC"}
 _SEVERE = 0.70
 _CONTACT = 0.85
 
@@ -32,13 +35,18 @@ def _pdb_residues(path):
             record = line[:6].strip()
             if record == "ENDMDL":
                 break
-            if record not in {"ATOM", "HETATM"} or line[17:20].strip() in _WATER:
+            residue = line[17:20].strip().upper()
+            if record not in {"ATOM", "HETATM"} or residue in _WATER:
                 continue
             name, alt = line[12:16], line[16:17]
             symbol = line[76:78].strip().capitalize()
             if not symbol:
                 # Right-justified names such as " CA " denote carbon.
                 letters = name.lstrip("0123456789 ").strip()
+                # HG1, HO1, HE2 etc. in organic heterogens are hydrogens.
+                # Preserve actual elements when a monatomic residue identifies one.
+                if letters.startswith("H") and residue.rstrip("0123456789") != letters[:2]:
+                    continue
                 symbol = letters[:1] if record == "ATOM" or name.startswith(" ") else letters[:2]
                 if symbol.capitalize() not in _SYMBOLS:
                     symbol = letters[:1]
@@ -163,15 +171,34 @@ def _stereo_ok(mol):
     """Check that relaxation preserved each specified tetrahedron and E/Z bond."""
     observed = Chem.Mol(mol)
     Chem.AssignStereochemistryFrom3D(observed, replaceExistingTags=True)
-    tetrahedral = (Chem.ChiralType.CHI_TETRAHEDRAL_CW, Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
-    for a, b in zip(mol.GetAtoms(), observed.GetAtoms()):
-        if a.GetChiralTag() in tetrahedral and a.GetChiralTag() != b.GetChiralTag():
-            return False
-    alkene = (Chem.BondStereo.STEREOE, Chem.BondStereo.STEREOZ)
-    for a, b in zip(mol.GetBonds(), observed.GetBonds()):
-        if a.GetStereo() in alkene and a.GetStereo() != b.GetStereo():
-            return False
-    return True
+    return same_stereo(mol, observed)
+
+
+def _orientations(mol, template, mappings):
+    """One representative per placement of the ligand's symmetry classes.
+
+    Swapping equivalent ligand atoms within a set of fixed template sites
+    cannot change the placement. Flipping an asymmetrically substituted
+    ligand on a symmetric template can, and must be tried separately.
+    """
+    # The heavy projection alone may hide isotope or imine H distinctions.
+    classes = list(Chem.CanonicalRankAtoms(full_molecule(mol), breakTies=False))
+    if template.GetNumConformers():
+        xyz = template.GetConformer().GetPositions()
+        sites = np.lexsort(xyz.T[::-1]).argsort().tolist()
+    else:
+        sites = list(Chem.CanonicalRankAtoms(template))
+    degrees = [a.GetDegree() for a in mol.GetAtoms()]
+    template_degrees = [a.GetDegree() for a in template.GetAtoms()]
+    choices = {}
+    for rank, option in enumerate(mappings):
+        mapping = tuple(sorted(option))
+        signature = tuple(sorted((classes[i], sites[j]) for i, j in mapping))
+        mismatch = sum(abs(degrees[i] - template_degrees[j]) for i, j in mapping)
+        key = (-len(mapping), mismatch, signature, tuple((i, sites[j]) for i, j in mapping))
+        if signature not in choices or key < choices[signature][0]:
+            choices[signature] = key, rank, mapping
+    return [(rank, mapping) for _, rank, mapping in sorted(choices.values())]
 
 
 def generate_pose(
@@ -183,25 +210,40 @@ def generate_pose(
     num_confs: int,
     seed: int,
 ) -> tuple[Chem.Mol, dict]:
-    """Sample a total conformer budget across the best alternate core matches."""
+    """Return the highest-ranked local pose for single-ligand callers."""
+    return generate_poses(mol, template, mappings, pocket, num_confs=num_confs, seed=seed)[0]
+
+
+def generate_poses(
+    mol: Chem.Mol,
+    template: Chem.Mol,
+    mappings: Sequence[Sequence[tuple[int, int]]],
+    pocket: Pocket,
+    *,
+    num_confs: int,
+    seed: int,
+) -> list[tuple[Chem.Mol, dict]]:
+    """Spend one conformer budget across anchors, returning up to four orientations."""
     if num_confs < 1:
         raise ValueError("num_confs must be positive")
     if not mappings or any(len(m) < 3 for m in mappings):
         raise ValueError("At least three core atoms are required for pose generation")
-    work = Chem.AddHs(mol)
+    original = full_molecule(mol)
+    work = Chem.Mol(original)
     props = AllChem.MMFFGetMoleculeProperties(work, mmffVariant="MMFF94s")
     if props is None and not AllChem.UFFHasAllMoleculeParams(work):
         raise ValueError("Missing both MMFF and UFF force-field parameters")
     radii = _radii(mol)
     frame = template.GetConformer().GetPositions()
-    best_score, best = (np.inf,), None
+    candidates = []
     attempted = 0
-    n_maps = min(len(mappings), num_confs)
-    each, extras = divmod(num_confs, n_maps)
-    for rank, mapping in enumerate(mappings[:n_maps]):
-        count = each + int(rank < extras)
+    anchors = _orientations(mol, template, mappings)[:num_confs]
+    each, extras = divmod(num_confs, len(anchors))
+    for index, (rank, mapping) in enumerate(anchors):
+        best_score, best = (np.inf,), None
+        count = each + int(index < extras)
         try:
-            ids, mode = _embed(work, template, mapping, count, (seed + rank) % 2147483647)
+            ids, mode = _embed(work, template, mapping, count, seed % 2147483647)
         except (RuntimeError, ValueError):
             continue
         left, right = np.asarray(mapping).T
@@ -211,27 +253,26 @@ def generate_pose(
                 energy, converged = _relax(work, cid, props, mapping, frame, pocket, radii)
             except (RuntimeError, ValueError):
                 continue
-            xyz = work.GetConformer(cid).GetPositions()[: len(radii)]
+            xyz = work.GetConformer(cid).GetPositions()
             if not np.isfinite(energy) or not np.isfinite(xyz).all():
                 continue
             rmsd = float(np.sqrt(np.square(xyz[left] - frame[right]).sum() / len(left)))
             if rmsd > 1.5:
                 continue
-            # Copy coordinates into the original graph to preserve atom order,
-            # hydrogen counts, aromaticity and stereo flags exactly.
-            pose = Chem.Mol(mol)
+            # MMFF perception can modify aromaticity. Transfer the relaxed
+            # coordinates, including H, back to the original chemical graph.
+            pose = Chem.Mol(original)
             pose.RemoveAllConformers()
-            conf = Chem.Conformer(len(xyz))
-            conf.SetPositions(xyz)
-            pose.AddConformer(conf)
+            pose.AddConformer(work.GetConformer(cid), assignId=True)
             if not _stereo_ok(pose):
                 continue
+            pose = heavy_view(pose)
             metrics = assess_pose(pose, pocket)
             # Energies include restraint terms. Only compare within a ligand.
             score = (
-                metrics["clashes"],
                 not converged,
-                energy + 20 * metrics["overlap_sq"] + 0.25 * rank,
+                metrics["clashes"],
+                energy + 20 * metrics["overlap_sq"],
             )
             if score < best_score:
                 best_score = score
@@ -243,11 +284,18 @@ def generate_pose(
                     converged=converged,
                     embedding=mode,
                 )
-                best = pose, metrics
-    if best is None:
+                best = score, pose, metrics
+        if best:
+            candidates.append(best)
+    if not candidates:
         raise ValueError("No conformer passed embedding, relaxation, core and stereo checks")
-    best[1]["embedded"] = attempted
-    return best
+    candidates.sort(key=lambda item: item[0])
+    poses = []
+    for score, pose, metrics in candidates[:4]:
+        metrics["embedded"] = attempted
+        metrics["pose_penalty"] = max(0.0, score[2] - candidates[0][0][2])
+        poses.append((pose, metrics))
+    return poses
 
 
 def _linked_rings(mol, core):
@@ -293,7 +341,7 @@ def extend_anchor(mol, template, options):
         }
 
     variants = {}
-    for rank, option in enumerate(options[:24]):
+    for rank, (_, option) in enumerate(_orientations(mol, template, options)[:24]):
         matched = dict(option)
         for i, left in _linked_rings(mol, set(matched)):
             for j, ring in _linked_rings(template, set(matched.values())):

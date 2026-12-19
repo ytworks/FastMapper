@@ -1,10 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from rdkit import Chem
+from rdkit.Chem import AllChem
 
 from fastmapper import gpu, mcs
+from fastmapper.atoms import heavy_view
 
 
 def molecules(*smiles):
@@ -123,6 +126,9 @@ def test_timeout_tries_another_shared_seed(monkeypatch, executor):
     assert search.stats["pairs_with_timeout"] == search.stats["retried"] == 1
     assert search.results[0, 1].method == "retry_seeded"
     assert search.results[0, 1].size == 9
+    assert not search.results[0, 1].timeout
+    assert search.results[0, 1].any_timeout
+    assert search.stats["adopted_timeouts"] == 0
 
 
 def test_unseeded_timeout_reverses_search_but_preserves_mapping_direction(monkeypatch, executor):
@@ -175,3 +181,124 @@ def test_priority_change_alone_does_not_break_an_alkene():
     r = mcs.fmcs([a.mol, b.mol], 1)
     assert r.numAtoms == 4
     assert mcs.mappings(a, b, r.smartsString)
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_stereo_perception_modes_mapping_and_3d(legacy):
+    old = Chem.GetUseLegacyStereoPerception()
+    try:
+        Chem.SetUseLegacyStereoPerception(legacy)
+        a, same, opposite = map(mcs.Graph, molecules("F/C=C/Cl", "Cl/C=C/F", r"Cl/C=C\F"))
+        assert mcs.mappings(a, same, "FC=CCl")
+        assert not mcs.mappings(a, opposite, "FC=CCl")
+        for smiles in ["F/C=C/Cl", "[H]/N=C(/C)c1ccccc1"]:
+            mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+            for reverse in [False, True]:
+                other = smiles.replace("/", "\\", 1) if reverse else smiles
+                pose = Chem.AddHs(Chem.MolFromSmiles(other))
+                assert AllChem.EmbedMolecule(pose, randomSeed=42) == 0
+                Chem.AssignStereochemistryFrom3D(pose, replaceExistingTags=True)
+                assert mcs.same_stereo(mol, pose) is not reverse
+    finally:
+        Chem.SetUseLegacyStereoPerception(old)
+
+
+@pytest.mark.parametrize(
+    "first,second,size",
+    [
+        ("O=C(NCc1ccccc1)c1ccccc1", "O=C(N[C@@H](C)c1ccccc1)c1ccccc1", 16),
+        ("C/C=C/c1ccc(C(N)=O)cc1", "C=Cc1ccc(C(N)=O)cc1", 11),
+        ("F[C@H](Cl)Br", "F[C@](Cl)(Br)C", 4),
+    ],
+)
+def test_creation_of_stereocenter_or_stereobond(executor, first, second, size):
+    search = mcs.Search(molecules(first, second), 1, executor)
+    search.evaluate([(0, 1), (1, 0)])
+    assert search.results[0, 1].size == search.results[1, 0].size == size
+
+
+@pytest.mark.parametrize(
+    "first,second,size",
+    [
+        ("C[C@H](O)CCc1ccc(C(N)=O)cc1", "C[C@@H](O)CCc1ccc(C(N)=O)cc1", 11),
+        ("C/C=C/c1ccc(C(N)=O)cc1", r"C/C=C\c1ccc(C(N)=O)cc1", 9),
+        ("O=C(NCc1ccccc1)c1ccccc1OC", "O=C(NCc1ccccc1)c1ccccc1O[13CH3]", 17),
+        ("O=C(NCc1ccccc1)c1ccccc1", "O=C(NCc1ccccc1)c1ccc2ccccc2c1", 10),
+    ],
+)
+def test_recover_strict_component_after_rejected_raw_match(executor, first, second, size):
+    search = mcs.Search(molecules(first, second), 1, executor)
+    search.evaluate([(0, 1), (1, 0)])
+    for result in search.results.values():
+        assert result.retried
+        assert result.size == size
+        assert all(len(option) == size for option in result.options)
+
+
+def test_equivalent_terminal_permutations_do_not_hide_ring_flip():
+    first, second = molecules(
+        "NC(=O)c1cc(C(F)(F)F)cc(C(F)(F)F)c1",
+        "NC(=O)c1c(Cl)c(C(F)(F)F)cc(C(F)(F)F)c1",
+    )
+    a, b = mcs.Graph(first), mcs.Graph(second)
+    query = mcs.fmcs([first, second], 1)
+    for options in (mcs.mappings(a, b, query.smartsString), mcs.placement_options(a, b, 1)):
+        assert len(options) == 2
+        assert len({dict(option)[4] for option in options}) == 2
+
+
+def test_terminal_assignment_in_fixed_frame_preserves_isotopes():
+    a, b = map(mcs.Graph, molecules("CC(F)(F)[18F]", "CC(F)(F)[18F]"))
+    xyz = np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0], [1, 1, 0], [1, 1.1, 0]])
+    options = (tuple((i, i) for i in range(5)),)
+    best = mcs.optimize_terminals(a, b, options, xyz, xyz[[0, 1, 3, 2, 4]], 0.5)
+    assert best == (((0, 0), (1, 1), (2, 3), (3, 2), (4, 4)),)
+
+
+def test_partial_terminal_groups_can_both_change_the_chosen_leaf():
+    g = mcs.Graph(Chem.MolFromSmiles("CC(F)(F)F"))
+    xyz = np.array([[0, 0, 0], [0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]])
+    other = np.array([[0, 0, 0], [0, 0, 0], [1.4, 0, 0], [2.2, 0, 0], [3.1, 0, 0]])
+    partial = (((0, 0), (1, 1), (2, 2)),)
+    assert mcs.optimize_terminals(g, g, partial, xyz, other, 0.15) == (((0, 0), (1, 1), (4, 4)),)
+
+
+def test_extend_preserves_cached_results(executor):
+    search = mcs.Search(molecules("Cc1ccccc1", "Oc1ccccc1"), 1, executor)
+    search.evaluate([(0, 1)])
+    old = search.results[0, 1]
+    assert list(search.extend(molecules("Fc1ccccc1"))) == [2]
+    search.evaluate([(0, 1), (1, 2)])
+    assert search.results[0, 1] is old
+    assert search.results[1, 2].size == 6
+    assert search.stats["unique_pairs"] == 2
+
+
+@pytest.mark.parametrize(
+    "first,opposite",
+    [
+        ("[H]/N=C(/C)c1ccccc1", r"[H]/N=C(\C)c1ccccc1"),
+        ("[2H][C@H](Cl)F", "[2H][C@@H](Cl)F"),
+    ],
+)
+def test_preserved_explicit_hydrogen_defines_heavy_mapping_stereo(first, opposite):
+    a, b = [mcs.Graph(heavy_view(m)) for m in molecules(first, opposite)]
+    query = Chem.MolToSmarts(a.mol)
+    assert mcs.mappings(a, a, query)
+    assert not mcs.mappings(a, b, query)
+
+
+def test_reject_cut_ring_even_when_both_fused_systems_match():
+    a = mcs.Graph(Chem.MolFromSmiles("c1ccc2ccccc2c1"))
+    assert not mcs.mappings(a, a, "c1ccccc1")
+
+
+def test_canceled_gpu_attempt_does_not_penalize_completed_fallback(monkeypatch, executor):
+    rows = gpu.Candidates()
+    rows.timeouts.add((0, 1))
+    monkeypatch.setattr(gpu, "gpu_search", lambda *args, **kwargs: rows)
+    search = mcs.Search(molecules("CCCC", "CCCO"), 1, executor, backend="gpu")
+    search.evaluate([(0, 1)])
+    result = search.results[0, 1]
+    assert result.size == 3 and result.any_timeout and not result.timeout
+    assert search.stats["pairs_with_timeout"] == 1 and search.stats["adopted_timeouts"] == 0

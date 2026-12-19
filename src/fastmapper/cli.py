@@ -25,7 +25,9 @@ def parser():
     p.add_argument("--pdb", required=True, type=Path, help="receptor PDB")
     p.add_argument("--out", required=True, type=Path, help="new or empty output directory")
     p.add_argument("--backend", choices=["cpu", "gpu"], default="cpu", help="MCS backend")
-    p.add_argument("--workers", type=int, default=4, help="CPU worker threads")
+    p.add_argument(
+        "--workers", type=int, default=4, help="CPU worker threads (Python Settings defaults to 1)"
+    )
     p.add_argument("--timeout", type=int, default=1, help="seconds per MCS attempt")
     p.add_argument(
         "--neighbors", type=int, default=8, help="initial same-charge neighbors per ligand"
@@ -55,6 +57,22 @@ def parser():
         action="store_true",
         help="allow provisional stereoisomers in the network",
     )
+    p.add_argument(
+        "--intermediates",
+        choices=("off", "bridge", "auto"),
+        default="auto",
+        help="connect components, then in auto mode improve difficult edges",
+    )
+    p.add_argument("--max-intermediates-per-path", type=int, choices=(1, 2), default=2)
+    p.add_argument(
+        "--hard-quality", type=float, default=0.45, help="consider replacing worse edges"
+    )
+    p.add_argument(
+        "--min-improvement",
+        type=float,
+        default=0.10,
+        help="minimum bottleneck gain per intermediate",
+    )
     return p
 
 
@@ -69,12 +87,12 @@ def main(argv=None):
         series = read_series(path, ref, ref_id)
         pocket = read_pocket(pdb, series.mols[series.ref])
         result = plan(series, pocket, cfg)
-        export(out, series, pocket, cfg, result)
-    except (ValueError, RuntimeError, OSError, csv.Error) as e:
+        export(out, result.series, pocket, cfg, result, receptor=pdb)
+    except (ValueError, RuntimeError, OSError, OverflowError, csv.Error) as e:
         print(f"fastmapper: {e}", file=sys.stderr)
         return 2
     print(
-        f"{len(result.poses)}/{len(series.ids)} poses, {len(result.selected)} pairs, "
+        f"{len(result.poses)}/{len(result.series.ids)} poses, {len(result.selected)} pairs, "
         f"{len(result.components)} component(s), {result.times['total']:.2f} s -> {out}"
     )
     if len(result.components) > 1:
