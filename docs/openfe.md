@@ -46,8 +46,10 @@ fastmapper-fep prepare --input results/run01 --engine openfe \
   結合部位のプロトン化、欠損の有無、金属や補因子の扱いを確認してください。
   独立した補因子 SDF や膜系はこのアダプターの対象外です。
   [OpenFE の入力要件](https://docs.openfree.energy/en/latest/guide/setup/input_preparation.html)も参照してください。
-- リガンドごとに入力配座から AmberTools の AM1-BCC 部分電荷を一度計算して再利用し、
+- リガンドごとに入力配座から AmberTools の AM1-BCC 部分電荷を計算し、成功した値を再利用して
   `common/charges/openfe.json` に保存します。全原子の順序、座標、電荷の和を検査します。
+  失敗した場合はそのペアを棄却します。同じ分子が別の候補に現れると再度計算するため、
+  電荷の計算が不安定な場合は採用辺が変わり得ます。本計算前に失敗した分子と保存した電荷を確認してください。
   [OpenFE の電荷割り当て](https://docs.openfree.energy/en/stable/how_to_guides/user_charges.html)
   に従い、両脚と全反復で同じ値を使います。
 - `RelativeHybridTopologyProtocol` で、タンパク質に Amber ff14SB、リガンドに

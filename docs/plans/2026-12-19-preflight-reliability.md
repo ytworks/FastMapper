@@ -1,6 +1,6 @@
 # FastMapper 0.2.1 review follow-up
 
-Status: In progress
+Status: Done
 
 Refs: [Review on 03d452f](https://github.com/ytworks/FastMapper/pull/1#pullrequestreview-6422724662),
 [all-atom design](2026-12-19-all-atom-rbfe.md).
@@ -30,6 +30,18 @@ both legs and endpoints. Preserve existing files and cuFEP source.
 
 ## Verification
 
-Reproduce the review cases offline. Run both RDKit stereo modes, mocked GPU
-faults, native CPU checks and the OpenFF series. Compare to 03d452f. Defer
-physical GPU tests until a device is available. No SSH or production runs.
+The two CPU stereo modes each passed 178 tests. The native environment passed
+181 tests with only the NVIDIA device test skipped. Tests covered a stalled
+worker and its helper process, a crash after a completed chunk, a pruned
+representative, absent and mismatched sequences, input checksums, permissions
+and publication after forced exits. A three-residue CPU sample ran in both
+engines without SEQRES. Deleting its central residue stopped both workflows
+with and without SEQRES. Both engines recovered missing shared charges.
+
+The [OpenFF rerun](../../benchmarks/README.md) preserved the same poses and
+maps under both budgets. All 88 default edges were screened in each engine.
+Including substitutions, 342 systems had finite energies at 684 endpoints.
+Ten retained representatives passed short CPU dynamics. OpenFE substituted
+one different HIF2α edge after an intermittent AM1-BCC failure for lig_336.
+Physical GPU tests, production dynamics and ΔΔG validation remain pending.
+All engine checks ran locally.

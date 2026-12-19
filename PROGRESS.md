@@ -20,17 +20,18 @@ Production simulations and free-energy estimation belong to the downstream engin
   pair-specific provisional stereo rejection, representative MD on retained jobs,
   and locked publication with recovery of missing shared charges.
 - [All-atom RBFE preparation](docs/plans/2026-12-19-all-atom-rbfe.md) is implemented.
-  All 14 PR review issues have corresponding fixes or documentation.
+  Both review rounds (14 and 12 issues) have fixes or documentation.
 - [OpenFF development series](benchmarks/README.md) on macOS arm64 with Python
   3.12.15 and RDKit 2026.09.3. Of 76 held-out poses, 73 had RMSD below 2 Å.
   With 84 pairs as in 0.1, component counts fell from 1/4/8 to 1/1/3 for TYK2,
   p38 and HIF2α. Defaults spend 88 pairs, with 11 independent cycles.
-  The 1,150-pair CPU MCS comparison is separate from sparse planning.
+  Three separate CPU MCS runs of 1,150 pairs each matched the baseline options
+  on all 3,324 attempts where the unseeded search finished.
 - [OpenFE](docs/openfe.md) and [cuFEP](docs/cufep.md) passed real CPU tests on
-  synthetic systems. A new 88-pair preflight is running. In 0.2.0, including
-  replacements, OpenFE and cuFEP prepared 88 and 83 pairs,
-  respectively. Their networks have 1/2/4 and 1/2/16 components. Inspect each
-  report for lost ring stereo, charge failures and native mapping rejections.
+  synthetic systems. Both screened 88 pairs. Including replacements, OpenFE
+  and cuFEP prepared 88 and 83 pairs, respectively. Their networks have 1/2/3
+  and 1/2/16 components. Inspect each report for lost ring stereo, charge
+  failures and native mapping rejections. AM1-BCC sometimes fails for HIF2α lig_336.
 - 178 CPU tests passed in each RDKit stereo mode. The engine environment passed
   181 including both native tests and PDBFixer. The GPU device test was skipped.
   See the [portable format](docs/format.md).
@@ -39,6 +40,14 @@ Production simulations and free-energy estimation belong to the downstream engin
   coverage. Real-device retesting and GPU performance remain pending.
 
 ## Change Log
+
+### 2026-12-19 — [progress] Verify the second review fixes
+
+- Closed the [0.2.1 plan](docs/plans/2026-12-19-preflight-reliability.md).
+  Both budgets preserved the original pair files. Checked 342 systems and
+  40 CPU smoke trajectories. An additional lig_336 charge check failed four
+  times out of five. See `benchmarks/measurements/v021-preflight.jsonl` and
+  `benchmarks/measurements/v021-mcs.jsonl`. GPU faults were simulated.
 
 ### 2026-12-19 — [design] Address the second review
 
