@@ -33,13 +33,33 @@ Production simulations and free-energy estimation belong to the downstream engin
   and 1/2/16 components. Inspect each report for lost ring stereo, charge
   failures and native mapping rejections. AM1-BCC sometimes fails for HIF2α lig_336.
 - 178 CPU tests passed in each RDKit stereo mode. The engine environment passed
-  181 including both native tests and PDBFixer. The GPU device test was skipped.
+  181 including both native tests and PDBFixer. The GPU device test passed on Linux.
   See the [portable format](docs/format.md).
 - HIF2α remains split. Virtual molecules need protonation and pose review. No
-  independent validation or ΔΔG measurements. Updated nvMolKit code has mock
-  coverage. Real-device retesting and GPU performance remain pending.
+  independent validation or ΔΔG measurements.
+- [GPU checks](benchmarks/README.md#gpu-実機検証) on an idle RTX PRO 6000
+  Blackwell with nvMolKit 0.8.0 passed the small control but timed out on all
+  nine OpenFF batches. The HIF2α CLI run reported a CUDA illegal memory access.
+  CPU recovery preserved all 88 pairs. Use CPU on this setup. The cause remains open.
 
 ## Change Log
+
+### 2026-12-19 — [progress] Test the GPU worker on Blackwell
+
+- The review pair timed out even with an idle device. Direct nvMolKit calls
+  reproduced the stall. CPU recovery matched the CPU candidates on all
+  1,150 OpenFF pairs in each of three trials. No GPU candidates returned for
+  those batches. See `benchmarks/measurements/v021-gpu.jsonl` and
+  `benchmarks/README.md` for conditions, coverage and timings.
+
+### 2026-12-19 — [progress] Check fallback on the Linux host with CUDA masked
+
+- At 63a60c0, Python 3.12.3 and RDKit 2026.9.2 passed 178 CPU tests. Simulated
+  worker failures matched the CPU candidates for the reported pair and 1,150
+  OpenFF pairs. With one worker, seed 42 and a one-second batch deadline, all
+  88 selected pairs matched the same-host CPU SDFs and maps. Six edges differed
+  from the earlier macOS plan. See local `results/v021-gpu-ssh/README.md`.
+  Hardware checks were deferred because every GPU had active compute jobs.
 
 ### 2026-12-19 — [progress] Verify the second review fixes
 

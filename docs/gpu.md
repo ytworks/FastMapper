@@ -1,5 +1,10 @@
 # NVIDIA GPU で候補ペアの MCS を探索する
 
+> **RTX PRO 6000 Blackwell と nvMolKit 0.8.0 では、当面 `--backend cpu` を推奨します。**
+> 空き GPU 1 枚で小分子 2 ペアは通過しましたが、OpenFF 3 標的では GPU バッチが
+> 3 回ずつすべて時間切れになりました。処理が完了しても、GPU の採用数を
+> `report.json` の `stats.gpu_checked` で確認してください。[実測結果](../benchmarks/README.md#gpu-実機検証)
+
 Linux x86_64、Compute Capability 7.0 以上の NVIDIA GPU、CUDA 12.6 以降に対応するドライバーが必要です。Apple Silicon では CPU 版を使用してください。[nvMolKit のインストール手順](https://github.com/NVIDIA-BioNeMo/nvMolKit/blob/v0.8.0/docs/index.rst)と[配布対象](https://github.com/NVIDIA-BioNeMo/nvMolKit/blob/v0.8.0/pyproject.toml)を参照してください。
 
 以下は CUDA 12.8 対応環境の例です。リポジトリ直下で実行し、`cu128` はドライバーがサポートする PyTorch の CUDA 12 系に合わせます。PyPI の nvMolKit 0.8.0 は RDKit 2026.9.2 に依存するため、CPU 版と環境を分けておくと便利です。
@@ -43,4 +48,8 @@ GPU 版では、最初の探索時に専用の子プロセスを起動します�
 - 元素、形式電荷、結合次数、原子と結合の環所属を照合し、連結した共通部分の結合数を最大化します。各ペアの原子・結合対応から候補 SMARTS を作ります。時間切れの部分解は採用しません。
 - 初期 SMARTS、完全環・縮合環、キラリティー、二重結合の立体化学、3D 距離の制約はこの GPU API の対象外です。RBFE 用の対応を確定する前に CPU で検証します。
 - `require_gpu=True` を指定しています。原子数または結合数が 128 以上、原子の隣接原子数が 8 超、探索キュー超過などで nvMolKit がエラーを返した場合も、初期化後であれば CPU に切り替えます。
-- CPU 上で模擬バックエンドを使い、応答停止、異常終了、CPU への切り替えを検証しています。今回の変更後の NVIDIA 実機での動作と処理速度は未検証です。
+- [報告されたペア](https://github.com/ytworks/FastMapper/pull/1#discussion_r4987169738)は
+  FastMapper のバッチ上限を 10 秒にした試験で CPU に復帰しました。同じ入力を
+  nvMolKit から直接呼び出しても、外部から設定した 9 秒のプロセス上限内に
+  完了しませんでした。別途、HIF2α の CLI 実行時には CUDA の不正メモリアクセスが
+  発生しました。`gpu_backend_errors` が 1 となり、CPU 復帰後に 40 ペアを出力できました。

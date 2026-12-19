@@ -43,5 +43,7 @@ maps under both budgets. All 88 default edges were screened in each engine.
 Including substitutions, 342 systems had finite energies at 684 endpoints.
 Ten retained representatives passed short CPU dynamics. OpenFE substituted
 one different HIF2α edge after an intermittent AM1-BCC failure for lig_336.
-Physical GPU tests, production dynamics and ΔΔG validation remain pending.
-All engine checks ran locally.
+All engine checks ran locally. The subsequent [physical GPU checks](../../benchmarks/README.md#gpu-実機検証)
+found timeouts and a CUDA illegal memory access on an idle Blackwell GPU.
+Recovery preserved the 88 selected pairs and atom maps. No OpenFF GPU
+speedup was observed. Production dynamics and ΔΔG validation remain pending.
