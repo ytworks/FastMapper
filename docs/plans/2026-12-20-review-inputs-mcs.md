@@ -1,6 +1,6 @@
 # FastMapper 0.2.2 第3回レビュー対応
 
-Status: In progress
+Status: Done
 
 [PR #1 のレビュー](https://github.com/ytworks/FastMapper/pull/1#pullrequestreview-6424853416) と
 `c2f0ba6` を照合した。前回までの26件は確認済み。以下は新しい9件への対応と検証記録。
@@ -94,3 +94,7 @@ C CC CCC OC OCC CN CCN N F Cl Br c3ccccc3 c3ccncc3
   (RDKit 2026.09.3) と Linux x86_64 (2026.09.2) の両方で、各16プロセスを
   4、2、1、4、4ワーカーの順に実行した。両環境とも異常終了は0/80だった。
   無故障の保証や通常時の頻度推定には使えない。
+- [最終検証](../../benchmarks/README.md#022-の再検証)では、初期骨格なしで完了した
+  延べ3,322ペアの対応候補がすべて一致した。GPU 実機で通常ペアと停止時の CPU 復旧も
+  確認した。実エンジン検査は OpenFE 88、cuFEP 85ペアを採用した。電荷計算のばらつきと
+  非レガシー設定での OpenFF の立体変換制限は残る。

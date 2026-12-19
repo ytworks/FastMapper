@@ -29,12 +29,13 @@ Production simulations and free-energy estimation belong to the downstream engin
   With 84 pairs as in 0.1, component counts fell from 1/4/8 to 1/1/3 for TYK2,
   p38 and HIF2α. Defaults spend 88 pairs, with 11 independent cycles.
   Three separate CPU MCS runs of 1,150 pairs each matched the baseline options
-  on all 3,324 attempts where the unseeded search finished.
+  on all 3,322 attempts where the unseeded search finished in 0.2.2.
 - [OpenFE](docs/openfe.md) and [cuFEP](docs/cufep.md) passed real CPU tests on
   synthetic systems. Both screened 88 pairs. Including replacements, OpenFE
-  and cuFEP prepared 88 and 83 pairs, respectively. Their networks have 1/2/3
-  and 1/2/16 components. Inspect each report for lost ring stereo, charge
+  and cuFEP prepared 88 and 85 pairs, respectively. Their networks have 1/2/3
+  and 1/2/15 components. Inspect each report for lost ring stereo, charge
   failures and native mapping rejections. AM1-BCC sometimes fails for HIF2α lig_336.
+  Recheck p38 partial charges and use legacy RDKit perception with OpenFF 0.19.1.
 - 197 CPU tests passed in each RDKit stereo mode on macOS and Linux. The engine
   environment passed 200 including both native tests and PDBFixer. The GPU
   device test passed on Linux with CPU recovery on the known problem pair.
@@ -47,6 +48,14 @@ Production simulations and free-energy estimation belong to the downstream engin
   CPU recovery preserved all 88 pairs. Use CPU on this setup. The cause remains open.
 
 ## Change Log
+
+### 2026-12-20 — [progress] Verify 0.2.2 with both engines
+
+- Checked 346 systems, 692 endpoints and 40 short CPU MD trajectories. Relative
+  to 0.2.1, ligand charges varied by up to 0.0591 e in p38. HIF2α lig_336
+  changed the retained edges in both engines. See `benchmarks/README.md` and
+  `benchmarks/measurements/v022-*.jsonl` for conditions and remaining limits.
+  Production simulations and independent validation remain outside these tests.
 
 ### 2026-12-20 — [progress] Isolate FMCS calls and address the third review
 

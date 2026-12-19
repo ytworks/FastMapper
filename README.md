@@ -106,9 +106,11 @@ L03,NC(=O)c1ccc(Cl)cc1
 [OpenFE環境](docs/openfe.md) と [cuFEP環境](docs/cufep.md) にそれぞれFastMapperをインストールします。単一環境では該当する `--engine openfe` または `--engine cufep` を使います。別環境のPythonの絶対パスを `FASTMAPPER_OPENFE_PYTHON` と `FASTMAPPER_CUFEP_PYTHON` に指定して両方を呼び出すこともできます。各環境でAmberToolsの `sqm` 等が必要です。
 
 ```bash
-fastmapper-fep prepare --input results/run01 --engine both \
+RDK_USE_LEGACY_STEREO_PERCEPTION=1 fastmapper-fep prepare --input results/run01 --engine both \
   --preflight all --smoke-test representative
 ```
+
+上の立体認識設定はエンジン準備用です。OpenFF Toolkit 0.19.1 と RDKit 2025.09.6 では、非レガシーモードの `STEREOCIS` と `STEREOTRANS` を読み込めず、両エンジンで E/Z 指定を含むペアが落ちる場合があります。[変換時の検証結果](benchmarks/README.md#エンジンへの立体情報の受け渡し)も参照してください。
 
 本計算用ファイルのOpenMM実行先は既定で `--platform cuda` です。CPUだけで本計算も行う場合は、上の準備コマンドに `--platform cpu` を追加してください。ポーズ生成時の `--backend` と独立に指定できます。事前検査と短時間MDはどちらの指定でもCPUで実行します。
 
