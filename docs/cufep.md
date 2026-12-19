@@ -30,6 +30,11 @@ fastmapper-fep prepare --input results/run01 --engine cufep \
 で準備した場合、実行先にも同じプラグインが必要です。準備後にバックエンドを
 変更すると検査済みの系を再利用できません。
 
+- FastMapper は cuFEP に渡す前に `common/protein.pdb` の `SEQRES` と座標を PDBFixer で
+  照合します。鎖内部の欠損残基を検出した場合は停止します。配列がないか照合できない
+  鎖には警告を出します。鎖 ID の変更と `TER` を境界に、隣接する残基の C–N 間が
+  1.6 Å を超えると停止します。C または N が欠けている場合は Cα–Cα 間を確認し、
+  4.2 Å を超えると停止します。距離の検査だけではすべての欠損を検出できません。
 - cuFEP は [正味電荷が 0 のリガンド](https://github.com/ytworks/cuFEP/blob/main/src/cufep/workflow.py#L386-L399)
   を対象にしています。両側が同じ電荷でも非中性の場合は除外します。SDF 読み込み後の
   OpenFF 変換で化学構造、同位体、原子順序、座標に変化がないことを検査します。

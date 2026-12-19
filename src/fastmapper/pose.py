@@ -12,10 +12,10 @@ from scipy.spatial import cKDTree
 
 from .atoms import full_molecule, heavy_view
 from .mcs import same_stereo
+from .receptor import pdb_records
 
 _TABLE = Chem.GetPeriodicTable()
 _SYMBOLS = {_TABLE.GetElementSymbol(i): i for i in range(1, 119)}
-_WATER = {"HOH", "WAT", "DOD", "H2O", "TIP", "TP3", "SOL", "SPC", "T3P", "T4P", "OPC"}
 _SEVERE = 0.70
 _CONTACT = 0.85
 
@@ -25,48 +25,36 @@ class Pocket:
     tree: cKDTree
     radii: np.ndarray
     excluded_residues: tuple[str, ...]
+    excluded_keys: tuple[tuple[int, str], ...] = ()
 
 
 def _pdb_residues(path):
     """Read first-model heavy atoms without inferring any receptor bonds."""
-    residues = defaultdict(dict)
-    with path.open(encoding="utf-8", errors="replace") as stream:
-        for n, line in enumerate(stream, 1):
-            record = line[:6].strip()
-            if record == "ENDMDL":
-                break
-            residue = line[17:20].strip().upper()
-            if record not in {"ATOM", "HETATM"} or residue in _WATER:
+    residues = defaultdict(list)
+    for n, segment, record, line, xyz in pdb_records(path):
+        residue = line[17:20].strip().upper()
+        if xyz is None:
+            continue
+        name = line[12:16]
+        symbol = line[76:78].strip().capitalize()
+        if not symbol:
+            # Right-justified names such as " CA " denote carbon.
+            letters = name.lstrip("0123456789 ").strip()
+            # HG1, HO1, HE2 etc. in organic heterogens are hydrogens.
+            # Preserve actual elements when a monatomic residue identifies one.
+            if letters.startswith("H") and residue.rstrip("0123456789") != letters[:2]:
                 continue
-            name, alt = line[12:16], line[16:17]
-            symbol = line[76:78].strip().capitalize()
-            if not symbol:
-                # Right-justified names such as " CA " denote carbon.
-                letters = name.lstrip("0123456789 ").strip()
-                # HG1, HO1, HE2 etc. in organic heterogens are hydrogens.
-                # Preserve actual elements when a monatomic residue identifies one.
-                if letters.startswith("H") and residue.rstrip("0123456789") != letters[:2]:
-                    continue
-                symbol = letters[:1] if record == "ATOM" or name.startswith(" ") else letters[:2]
-                if symbol.capitalize() not in _SYMBOLS:
-                    symbol = letters[:1]
-                symbol = symbol.capitalize()
-            if symbol in {"H", "D", "T"}:
-                continue
-            try:
-                z = _SYMBOLS[symbol]
-                xyz = tuple(float(line[i : i + 8]) for i in (30, 38, 46))
-                occ = float(line[54:60].strip() or "1")
-                if not np.isfinite((*xyz, occ)).all():
-                    raise ValueError
-            except (KeyError, ValueError) as exc:
-                raise ValueError(f"Invalid PDB atom at line {n} of {path}") from exc
-            if occ <= 0:
-                continue
-            atoms = residues[record, line[17:27]]
-            priority = (occ, alt == " ", alt == "A")
-            if name not in atoms or priority > atoms[name][0]:
-                atoms[name] = priority, xyz, z
+            symbol = letters[:1] if record == "ATOM" or name.startswith(" ") else letters[:2]
+            if symbol.capitalize() not in _SYMBOLS:
+                symbol = letters[:1]
+            symbol = symbol.capitalize()
+        if symbol in {"H", "D", "T"}:
+            continue
+        try:
+            z = _SYMBOLS[symbol]
+        except KeyError as exc:
+            raise ValueError(f"Invalid PDB atom at line {n} of {path}") from exc
+        residues[segment, record, line[17:27]].append((xyz, z))
     return residues
 
 
@@ -76,13 +64,13 @@ def read_pocket(path: Path, reference: Chem.Mol) -> Pocket:
     ref_z = np.array([a.GetAtomicNum() for a in reference.GetAtoms()])
     ref_tree = cKDTree(ref_xyz)
     points, radii, excluded = [], [], []
-    for (record, residue), atoms in _pdb_residues(path).items():
-        _, xyz, elements = zip(*atoms.values())
+    for (segment, record, residue), atoms in _pdb_residues(path).items():
+        xyz, elements = zip(*atoms)
         if record == "HETATM":
             dist, idx = ref_tree.query(xyz)
             same = np.unique(idx[(dist < 0.5) & (ref_z[idx] == elements)])
             if len(same) >= 0.75 * max(len(ref_xyz), len(xyz)):
-                excluded.append(residue.strip())
+                excluded.append((segment, residue.strip()))
                 continue
         points.extend(xyz)
         radii.extend(_TABLE.GetRvdw(z) for z in elements)
@@ -93,7 +81,7 @@ def read_pocket(path: Path, reference: Chem.Mol) -> Pocket:
         raise ValueError(
             "No receptor heavy atom within 8 Å of the reference. Check coordinate frames."
         )
-    return Pocket(tree, np.asarray(radii), tuple(excluded))
+    return Pocket(tree, np.asarray(radii), tuple(name for _, name in excluded), tuple(excluded))
 
 
 def _contacts(xyz, radii, pocket):

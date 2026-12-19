@@ -8,6 +8,7 @@ from rdkit.Chem import AllChem
 
 from fastmapper import pose as pose_module
 from fastmapper.atoms import full_molecule, heavy_view, identity
+from fastmapper.output import _protein
 from fastmapper.pose import assess_pose, generate_pose, read_pocket
 
 
@@ -64,6 +65,32 @@ def test_pocket_must_surround_reference(reference, tmp_path):
     path.write_text(pdb_atom(1, [np.nan, 1, 1]))
     with pytest.raises(ValueError, match="line 1"):
         read_pocket(path, reference)
+
+
+def test_pocket_and_bundle_agree_on_repeated_chain_ids_and_annotations(reference, tmp_path):
+    xyz = reference.GetConformer().GetPositions()
+    path, exported = tmp_path / "source.pdb", tmp_path / "protein.pdb"
+    ligand = "".join(pdb_atom(i, pt, residue="LIG", name=f" C{i}") for i, pt in enumerate(xyz))
+    # Both ligand and protein residue labels recur in distinct segments.
+    path.write_bytes(
+        b"REMARK caf\xe9\n"
+        + (
+            ligand
+            + "TER\n"
+            + pdb_atom(10, xyz[0] + 2)
+            + "TER\n"
+            + pdb_atom(11, xyz[0] + 4)
+            + pdb_atom(12, xyz[0] + 5, name=" C1", residue="LIG")
+        ).encode()
+    )
+    pocket = read_pocket(path, reference)
+    assert pocket.tree.n == 3
+    assert pocket.excluded_residues == ("LIG A   1",)
+    report = _protein(path, exported, pocket.excluded_residues, pocket.excluded_keys)
+    assert report["unsupported_heterogens"] == ["LIG A   1"]
+    lines = exported.read_text().splitlines()
+    assert [line[:6].strip() for line in lines] == ["ATOM", "TER", "ATOM", "HETATM", "END"]
+    np.testing.assert_array_equal(read_pocket(exported, reference).tree.data, pocket.tree.data)
 
 
 def test_md_water_and_heterogen_hydrogens_without_element(reference, tmp_path):

@@ -29,11 +29,12 @@ read the affected code and tests. Share these instructions between Codex and Cla
 |---|---|---|
 | CSV, SDF identity, CLI, output formats | `atoms.py`, `inputs.py`, `cli.py`, `output.py` | `tests/test_atoms.py`, `tests/test_cli.py` |
 | Common cores, symmetry, stereochemistry, retries | `mcs.py` | `tests/test_mcs.py` |
-| nvMolKit batching and CPU validation | `gpu.py`, `mcs.py` | `tests/test_gpu.py`, `tests/test_mcs.py` |
+| nvMolKit batching and CPU validation | `gpu.py`, `_gpu_worker.py`, `mcs.py` | `tests/test_gpu.py`, `tests/test_mcs.py` |
+| Sequence, PDB parsing and chain continuity | `receptor.py`, `output.py` | `tests/test_receptor.py` |
 | Pocket contacts and restrained poses | `pose.py`, `planner.py` | `tests/test_pose.py`, `tests/test_cli.py` |
 | Candidates, eligibility, budget and cycles | `network.py`, `planner.py` | `tests/test_network.py`, `tests/test_cli.py` |
 | Virtual intermediates and edge replacement | `intermediates.py`, `planner.py` | `tests/test_intermediates.py` |
-| Portable bundle and fallback edges | `fep.py`, `output.py` | `tests/test_fep.py` |
+| Portable bundle and fallback edges | `fep.py`, `publication.py`, `output.py` | `tests/test_fep.py`, `tests/test_preflight.py` |
 | Engine setup, smoke tests and launchers | `engines/` | `tests/test_openfe_adapter.py`, `tests/test_cufep_adapter.py` |
 
 Keep the CLI, Python settings, [README](README.md) and observable results consistent.

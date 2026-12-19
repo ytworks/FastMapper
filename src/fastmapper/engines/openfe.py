@@ -3,7 +3,9 @@
 import hashlib
 import json
 import math
+import os
 import re
+import shutil
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -259,7 +261,7 @@ class Adapter:
 
         if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", s) for s in (tag, name_a, name_b)):
             raise ValueError("Invalid OpenFE ligand name or pair tag")
-        if name_a == name_b or (self.folder / tag).exists():
+        if name_a == name_b or tag in self.prepared or (self.folder / tag).exists():
             raise ValueError("Invalid or duplicate OpenFE pair tag")
         a, b = self._component(name_a), self._component(name_b)
         if a.total_charge != b.total_charge or len(set(mapping.values())) != len(mapping):
@@ -268,12 +270,16 @@ class Adapter:
         legs = {}
         effective = None
         with TemporaryDirectory(dir=self.folder) as tmp:
+            # Keep the private scratch directory private. The published
+            # subdirectory should have the caller's normal mkdir permissions.
+            edge_dir = Path(tmp) / tag
+            edge_dir.mkdir()
             for leg in _LEGS:
-                current, legs[leg] = self._leg(Path(tmp) / f"{leg}.json", leg, atom_map, smoke)
+                current, legs[leg] = self._leg(edge_dir / f"{leg}.json", leg, atom_map, smoke)
                 if effective is not None and current != effective:
                     raise ValueError("OpenFE effective atom maps disagree between legs")
                 effective = current
-            Path(tmp).rename(self.folder / tag)
+            edge_dir.rename(self.folder / tag)
         self.prepared[tag] = (name_a, name_b)
         return {
             "version": _VERSION,
@@ -284,6 +290,12 @@ class Adapter:
             "demapped_hydrogens": sorted(mapping.items() - effective.items()),
             "legs": legs,
         }
+
+    def discard(self, tag: str):
+        """Remove only a staged pair owned by this adapter. Keep cached charges."""
+        if tag in self.prepared:
+            shutil.rmtree(self.folder / tag)
+            del self.prepared[tag]
 
     def finalize(self, edges: list[tuple[str, str, str]]):
         """Only explicitly authorized, successfully prepared pairs get commands."""
@@ -322,5 +334,5 @@ openfe gather --report=ddg -o ddg.tsv "$@"
 """
         for name, body in (("run.sh", run), ("analyze.sh", analyze)):
             path = self.folder / name
-            path.write_text(header + body, encoding="utf-8")
-            path.chmod(0o755)
+            with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o755), "w") as f:
+                f.write(header + body)

@@ -364,7 +364,7 @@ def mappings(a: Graph, b: Graph, smarts: str) -> tuple[Mapping, ...]:
     return tuple(sorted(variants, key=lambda m: (variants[m], m)))
 
 
-def _strict_components(a: Graph, b: Graph, match: dict[int, int]):
+def _strict_components(a: Graph, b: Graph, match: dict[int, int], *, check_stereo=True):
     """Remove conflicts and any ring systems they open until the map is stable.
 
     This only shrinks an FMCS hit. It is a bounded recovery heuristic, not a
@@ -384,7 +384,7 @@ def _strict_components(a: Graph, b: Graph, match: dict[int, int]):
             for n in b.neighbors[j]:
                 if n in inv and (i, inv[n]) not in a.bonds:
                     bad.update((i, inv[n]))
-        if not bad:
+        if not bad and check_stereo:
             bad = _stereo_conflicts(a, b, match)
         if not bad:
             break
@@ -447,6 +447,7 @@ class Search:
         *,
         backend: str = "cpu",
         mode: str = "adaptive",
+        gpu_batch_timeout: float = 60,
     ):
         self.mols = mols
         self.graphs = [Graph(m) for m in mols]
@@ -456,10 +457,27 @@ class Search:
         self.mode = mode
         self.results: dict[Pair, Result] = {}
         self.stats = Counter()
+        self.gpu = None
+        if backend == "gpu":
+            from .gpu import GpuSession
+
+            self.gpu = GpuSession(gpu_batch_timeout)
+            self.stats.update(
+                gpu_requested=0,
+                gpu_checked=0,
+                gpu_fallback_pairs=0,
+                gpu_batch_timeouts=0,
+                gpu_worker_exits=0,
+                gpu_backend_errors=0,
+            )
         self.groups = [[] for _ in mols]
         self._seeds = defaultdict(dict)
         if mode != "unseeded":
             self._series()
+
+    def close(self):
+        if self.gpu is not None:
+            self.gpu.close()
 
     def extend(self, mols: list[Chem.Mol]) -> range:
         """Append candidate ligands without invalidating earlier pair results."""
@@ -542,17 +560,19 @@ class Search:
         if not todo:
             return
         gpu = {}
-        if self.backend == "gpu":
-            from .gpu import gpu_search
-
-            gpu = gpu_search(self.mols, todo, timeout=self.timeout)
+        if self.gpu is not None:
+            gpu = self.gpu.search(self.mols, todo, timeout=self.timeout)
             self.stats["gpu_requested"] += len(todo)
+            if self.gpu.event:
+                self.stats[self.gpu.event] = 1
         canceled = getattr(gpu, "timeouts", set())
         for pair, result in zip(
             todo, self.executor.map(self._pair, ((p, gpu.get(p)) for p in todo))
         ):
             if pair in canceled:
                 result = replace(result, any_timeout=True)
+            if self.gpu is not None and result.method != "gpu_checked":
+                self.stats["gpu_fallback_pairs"] += 1
             self.stats[result.method] += 1
             self.stats["retried"] += int(result.retried)
             self.stats["pairs_with_timeout"] += int(result.any_timeout)

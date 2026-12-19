@@ -1,7 +1,11 @@
 """Portable system and engine preflight contracts, independent of engine installs."""
 
 import json
+import os
 import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import networkx as nx
 import numpy as np
@@ -12,16 +16,18 @@ from rdkit.Chem import AllChem
 from fastmapper import cli, fep
 
 
-def _plan(folder, *, bridge=False, omitted=False):
+def _plan(folder, *, bridge=False, omitted=False, provisional=False, reference_id="ref"):
     # The O/S linker substitution costs 14 heavy atoms. A capped core can bridge
     # the two groups while retaining a single pose for each original ligand.
     rows = [
-        "ref,NC(=O)c1ccc(Oc2ccccc2)cc1",
+        f"{reference_id},NC(=O)c1ccc(Oc2ccccc2)cc1",
         "fluoro,NC(=O)c1ccc(Oc2ccc(F)cc2)cc1",
         "chloro,NC(=O)c1ccc(Oc2ccc(Cl)cc2)cc1",
     ]
     if bridge:
         rows.append("thio,NC(=O)c1ccc(Sc2ccccc2)cc1")
+    if provisional:
+        rows.append("ambiguous,NC(=O)c1ccc(Oc2ccc(C(O)C)cc2)cc1")
     if omitted:
         rows.append("missing_anchor,CCC")
     ref = Chem.AddHs(Chem.MolFromSmiles(rows[0].split(",")[1]))
@@ -58,6 +64,9 @@ def _plan(folder, *, bridge=False, omitted=False):
         "--intermediates",
         "bridge",
     ]
+    if provisional:
+        args[args.index("--budget") + 1] = "3"
+        args.append("--allow-undefined-stereo")
     assert cli.main(args) == (3 if omitted else 0)
     return out
 
@@ -96,6 +105,9 @@ class Adapter:
 
     def finalize(self, edges):
         (self.folder / "launch.json").write_text(json.dumps(edges))
+
+    def discard(self, tag):
+        pass
 
 
 def test_all_atom_sdf_manifest_and_both_json_partitions(original_plan):
@@ -235,7 +247,8 @@ def test_rejected_preflight_never_launches(bundle, problem):
     report = fep.prepare(bundle, "openfe", adapter_class=Broken)
     assert len(report["failed"]) == 3 and report["prepared"] == []
     assert report["smoke_tested"] == [] and not report["connected"]
-    assert _json(bundle / "openfe/launch.json") == []
+    assert {p.name for p in (bundle / "openfe").iterdir()} == {"report.json"}
+    assert not (bundle / "common/charges/openfe.json").exists()
 
 
 @pytest.mark.parametrize("file", ["protein.pdb", "ligands.sdf"])
@@ -308,3 +321,282 @@ def test_prepare_rejects_pair_sdf_not_matching_manifest(bundle):
     with pytest.raises(ValueError, match="Pair 00001"):
         fep.prepare(bundle, "openfe", adapter_class=Adapter)
     assert not (bundle / "openfe").exists()
+
+
+def test_provisional_alternative_only_rejects_its_pair(bundle):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fastmapper.atoms import heavy_view, identity, partition
+    from fastmapper.mcs import Search
+
+    # The unassigned ring stereocenters become opposite after an SDF round trip.
+    mols = [
+        Chem.AddHs(Chem.MolFromSmiles(smiles))
+        for smiles in ("CC(=O)N1CCC([C@@H](C)N)CC1F", "CC(=O)N1CCC(C(C)(C)C)CC1F")
+    ]
+    for m in mols:
+        assert AllChem.EmbedMolecule(m, randomSeed=1) == 0
+    with ThreadPoolExecutor(1) as pool:
+        search = Search([heavy_view(m) for m in mols], 1, pool)
+        search.evaluate([(0, 1)])
+        mapping = search.results[0, 1].options[0]
+    common = bundle / "common"
+    manifest = _json(common / "manifest.json")
+    manifest["settings"]["allow_undefined_stereo"] = True
+    path = common / "ligands.sdf"
+    existing = list(Chem.SDMolSupplier(str(path), removeHs=False))
+    from hashlib import sha256
+
+    with Chem.SDWriter(str(path)) as out:
+        for m in existing:
+            out.write(m)
+        for name, m in zip(("L00004", "L00005"), mols):
+            m.SetProp("_Name", name)
+            m.SetProp("FastMapper_ID", name)
+            manifest["ligands"][name] = {
+                "id": name,
+                "smiles": identity(m),
+                "undefined_stereo": True,
+                "formal_charge": 0,
+                "intermediate": False,
+            }
+            out.write(m)
+    manifest["sha256"]["ligands.sdf"] = sha256(path.read_bytes()).hexdigest()
+    alt = dict(a="L00004", b="L00005", tag=None, quality=1, **partition(*mols, mapping))
+    manifest["alternatives"].append(alt)
+    path = common / "manifest.json"
+    path.write_text(json.dumps(manifest, default=int))
+
+    class RejectOne(Adapter):
+        def prepare(self, tag, a, b, full, smoke):
+            assert a != "L00004" and b != "L00005"
+            if tag == "00001":
+                raise ValueError("force fallback")
+            return super().prepare(tag, a, b, full, smoke)
+
+    report = fep.prepare(bundle, "openfe", adapter_class=RejectOne)
+    assert len(report["prepared"]) == 2
+    assert any("Undefined stereo" in e["error"] for e in report["failed"])
+    alt["all_atom_pairs"].pop()
+    path.write_text(json.dumps(manifest, default=int))
+    with pytest.raises(ValueError, match="partition"):
+        fep.load_bundle(bundle)
+
+
+def test_no_hardlinks_and_interrupted_publication(bundle, monkeypatch):
+    import errno
+
+    def unsupported(*args):
+        raise OSError(errno.EOPNOTSUPP, "no hard links")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    report = fep.prepare(bundle, "openfe", adapter_class=Adapter)
+    shared = bundle / "common/charges/openfe.json"
+    assert shared.read_bytes() == (bundle / "openfe/charges.json").read_bytes()
+    shared.unlink()
+
+    class NoRun(Adapter):
+        def __init__(self, *args, **kwargs):
+            pytest.fail("should only restore the missing charge file")
+
+    assert fep.prepare(bundle, "openfe", adapter_class=NoRun) == report
+    assert shared.read_bytes() == (bundle / "openfe/charges.json").read_bytes()
+    shared.unlink()
+    (bundle / "openfe/charges.json").write_text("{}")
+    with pytest.raises(ValueError, match="checksum"):
+        fep.prepare(bundle, "openfe", adapter_class=NoRun)
+    assert not shared.exists()
+
+
+def test_missing_sqm_does_not_publish(bundle, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "sqm" else name)
+    with pytest.raises(RuntimeError, match="sqm"):
+        fep.prepare(bundle, "openfe")
+    assert not (bundle / "openfe").exists()
+    assert not (bundle / "common/charges/openfe.json").exists()
+    assert fep.prepare(bundle, "openfe", adapter_class=Adapter)["prepared"]
+
+
+def test_exception_in_native_environment_is_fatal(bundle):
+    class Missing(Adapter):
+        def prepare(self, *args):
+            raise ModuleNotFoundError("missing toolkit")
+
+    with pytest.raises(ModuleNotFoundError):
+        fep.prepare(bundle, "cufep", adapter_class=Missing)
+    assert not (bundle / "cufep").exists()
+
+
+def test_provisional_selected_keeps_definite_jobs(tmp_path):
+    root = _plan(tmp_path, provisional=True)
+    manifest, _ = fep.load_bundle(root)
+    (key,) = [k for k, v in manifest["ligands"].items() if v["undefined_stereo"]]
+    assert any(key in {e["a"], e["b"]} for e in manifest["edges"])
+    report = fep.prepare(root, "openfe", adapter_class=Adapter)
+    assert [key] in report["components"]
+    assert report["prepared"] and not report["connected"]
+    assert all(key not in {e["a"], e["b"]} for e in report["prepared"])
+    assert any("Undefined stereochemistry" in row["error"] for row in report["failed"])
+
+
+def test_provisional_identity_preserves_isotopes_and_declared_centers():
+    info = {"undefined_stereo": True, "smiles": "C[C@H](N)C(F)CC"}
+
+    def matches(smiles):
+        return fep._matches_ligand(Chem.AddHs(Chem.MolFromSmiles(smiles)), info)
+
+    assert matches("C[C@H](N)[C@H](F)CC")
+    assert matches("C[C@H](N)[C@@H](F)CC")
+    assert not matches("C[C@@H](N)[C@H](F)CC")
+    assert not matches("[13CH3][C@H](N)[C@H](F)CC")
+    assert not matches("[2H]C[C@H](N)[C@H](F)CC")
+
+
+def test_reject_plan_changed_during_input_validation(bundle, monkeypatch):
+    read = fep.load_bundle
+
+    def changed(root):
+        result = read(root)
+        path = root / "common/manifest.json"
+        path.write_bytes(path.read_bytes() + b"\n")
+        return result
+
+    monkeypatch.setattr(fep, "load_bundle", changed)
+    with pytest.raises(ValueError, match="Input changed"):
+        fep.prepare(bundle, "openfe", adapter_class=Adapter)
+    assert not (bundle / "openfe").exists()
+
+
+def test_recovery_ignores_unrelated_report(bundle):
+    out = bundle / "cufep"
+    out.mkdir()
+    (out / "report.json").write_text("[]")
+    with pytest.raises(ValueError, match="not an empty directory"):
+        fep.prepare(bundle, "cufep", adapter_class=Adapter)
+    assert _json(out / "report.json") == []
+
+
+def test_recovery_rejects_modified_native_jobs(bundle):
+    from fastmapper.publication import digest
+
+    out = bundle / "openfe"
+    report = fep.prepare(bundle, "openfe", adapter_class=Adapter)
+    report["receptor"] = {"chains": 1, "warnings": []}
+    (out / "report.json").write_text(json.dumps(report))
+    job = out / "complex.json"
+    job.write_bytes(b"approved")
+    (out / "validated.json").write_text(json.dumps({job.name: digest(job)}))
+    shared = bundle / "common/charges/openfe.json"
+    shared.unlink()
+    job.write_bytes(b"modified")
+    with pytest.raises(ValueError, match="complex.json"):
+        fep.prepare(bundle, "openfe")
+    assert not shared.exists()
+    job.write_bytes(b"approved")
+    assert fep.prepare(bundle, "openfe") == report
+
+
+def _child_env(**extra):
+    return dict(
+        os.environ,
+        PYTHONPATH=os.pathsep.join(
+            [str(Path(fep.__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
+        ),
+        **extra,
+    )
+
+
+def test_utf8_and_charge_order_under_other_locales(tmp_path):
+    root = _plan(tmp_path, reference_id="化合物3")
+    outputs = []
+    for seed in ("4", "77"):
+        copy = shutil.copytree(root, tmp_path / seed)
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "from test_fep import Adapter, fep; import sys; "
+                    "fep.prepare(sys.argv[1], 'openfe', adapter_class=Adapter)"
+                ),
+                str(copy),
+            ],
+            env=_child_env(
+                LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", PYTHONHASHSEED=seed
+            ),
+            timeout=30,
+            check=True,
+        )
+        outputs.append((copy / "openfe/charges.json").read_bytes())
+    assert outputs[0] == outputs[1]
+    charges = json.loads(outputs[0])["charges"]
+    assert list(charges) == sorted(charges)
+
+
+def test_exclusive_lock_released_on_crash(bundle):
+    from fastmapper.publication import engine_lock
+
+    script = """
+from pathlib import Path
+import os,sys
+from fastmapper.publication import engine_lock
+try:
+    with engine_lock(Path(sys.argv[1]),"openfe"):
+        os._exit(42)
+except FileExistsError:
+    os._exit(43)
+"""
+
+    def crash():
+        return subprocess.run(
+            [sys.executable, "-c", script, str(bundle)], env=_child_env(), check=False, timeout=30
+        ).returncode
+
+    with engine_lock(bundle, "openfe"):
+        assert crash() == 43
+        with engine_lock(bundle, "cufep"):
+            pass
+    assert crash() == 42
+    assert fep.prepare(bundle, "openfe", adapter_class=Adapter)["prepared"]
+
+
+def test_missing_shared_charges_recover_only_for_matching_inputs(bundle, monkeypatch):
+    def interrupt(*args):
+        raise InterruptedError("power loss")
+
+    with monkeypatch.context() as patches:
+        patches.setattr(fep, "share_charges", interrupt)
+        with pytest.raises(InterruptedError):
+            fep.prepare(bundle, "cufep", adapter_class=Adapter)
+    assert (bundle / "cufep/charges.json").exists()
+    assert not (bundle / "common/charges/cufep.json").exists()
+    with pytest.raises(ValueError, match="settings"):
+        fep.prepare(bundle, "cufep", smoke=False, adapter_class=Adapter)
+    path = bundle / "common/manifest.json"
+    original = path.read_bytes()
+    path.write_bytes(original + b"\n")
+    with pytest.raises(ValueError, match="checksum"):
+        fep.prepare(bundle, "cufep", adapter_class=Adapter)
+    path.write_bytes(original)
+    report = fep.prepare(bundle, "cufep", adapter_class=Adapter)
+    assert _json(bundle / "cufep/report.json") == report
+    assert (bundle / "common/charges/cufep.json").read_bytes() == (
+        bundle / "cufep/charges.json"
+    ).read_bytes()
+
+
+def test_exclusive_copy_refuses_intervening_writer(bundle, monkeypatch):
+    import errno
+
+    path = bundle / "common/charges/openfe.json"
+
+    def unavailable(source, destination):
+        assert destination == path
+        path.write_bytes(b"other writer")
+        raise OSError(errno.EXDEV, "cross device")
+
+    monkeypatch.setattr(os, "link", unavailable)
+    with pytest.raises(FileExistsError):
+        fep.prepare(bundle, "openfe", adapter_class=Adapter)
+    assert path.read_bytes() == b"other writer"
+    assert (bundle / "openfe/report.json").exists()

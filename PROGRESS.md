@@ -13,8 +13,12 @@ Production simulations and free-energy estimation belong to the downstream engin
 
 ## Current Status
 
-- Version 0.2.0. See [the CLI guide](README.md) for CPU RDKit, optional nvMolKit,
+- Version 0.2.1. See [the CLI guide](README.md) for CPU RDKit, optional nvMolKit,
   intermediate selection, schema 2, engine preparation and output conventions.
+- [Reliability fixes](docs/plans/2026-12-19-preflight-reliability.md) include
+  isolated GPU batches with CPU recovery, receptor sequence and backbone checks,
+  pair-specific provisional stereo rejection, representative MD on retained jobs,
+  and locked publication with recovery of missing shared charges.
 - [All-atom RBFE preparation](docs/plans/2026-12-19-all-atom-rbfe.md) is implemented.
   All 14 PR review issues have corresponding fixes or documentation.
 - [OpenFF development series](benchmarks/README.md) on macOS arm64 with Python
@@ -23,17 +27,23 @@ Production simulations and free-energy estimation belong to the downstream engin
   p38 and HIF2α. Defaults spend 88 pairs, with 11 independent cycles.
   The 1,150-pair CPU MCS comparison is separate from sparse planning.
 - [OpenFE](docs/openfe.md) and [cuFEP](docs/cufep.md) passed real CPU tests on
-  synthetic systems. The 88 selected transformations were screened for each
-  engine. Including replacements, OpenFE and cuFEP prepared 88 and 83 pairs,
+  synthetic systems. A new 88-pair preflight is running. In 0.2.0, including
+  replacements, OpenFE and cuFEP prepared 88 and 83 pairs,
   respectively. Their networks have 1/2/4 and 1/2/16 components. Inspect each
   report for lost ring stereo, charge failures and native mapping rejections.
-- 141 CPU tests passed. The engine environment passed 143 including both native
-  tests. The GPU device test was skipped. See the [portable format](docs/format.md).
+- 178 CPU tests passed in each RDKit stereo mode. The engine environment passed
+  181 including both native tests and PDBFixer. The GPU device test was skipped.
+  See the [portable format](docs/format.md).
 - HIF2α remains split. Virtual molecules need protonation and pose review. No
   independent validation or ΔΔG measurements. Updated nvMolKit code has mock
   coverage. Real-device retesting and GPU performance remain pending.
 
 ## Change Log
+
+### 2026-12-19 — [design] Address the second review
+
+- The [0.2.1 plan](docs/plans/2026-12-19-preflight-reliability.md) covers GPU
+  recovery, chain breaks, provisional stereo, representative MD and publication.
 
 ### 2026-12-19 — [progress] Audit the full engine runs
 

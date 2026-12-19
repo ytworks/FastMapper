@@ -20,6 +20,7 @@ python scripts/check_progress_size.py
 ruff check src tests benchmarks scripts
 ruff format --check src tests benchmarks scripts
 python -m pytest -q -rs
+RDK_USE_LEGACY_STEREO_PERCEPTION=0 python -m pytest -q -rs
 git diff --check
 ```
 

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 from importlib.metadata import PackageNotFoundError, version
@@ -205,7 +206,9 @@ class Adapter:
             self.receptor = prepare_protein_and_settings(cfg, self.protein)
         resolved, report, receptor = self.receptor
         with TemporaryDirectory(dir=self.folder) as tmp:
-            edge_dir = Path(tmp)
+            # Publish a normal, umask-filtered directory, leaving scratch private.
+            edge_dir = Path(tmp) / tag
+            edge_dir.mkdir()
             info = prepare_edge(
                 resolved, left, right, receptor, edge_dir, resolved.solvation.box_shape
             )
@@ -236,6 +239,12 @@ class Adapter:
             "legs": legs,
             "notes": [*report.warnings, *info["notes"]],
         }
+
+    def discard(self, tag: str):
+        """Remove only a staged pair owned by this adapter. Keep reusable end states."""
+        if tag in self.prepared:
+            shutil.rmtree(self.folder / tag)
+            del self.prepared[tag]
 
     def finalize(self, edges: list[tuple[str, str, str]]):
         """Publish only validated native preparations. cuFEP requires connected inputs."""
@@ -286,8 +295,8 @@ class Adapter:
         (self.folder / "validated.json").write_text(json.dumps(checks, indent=2) + "\n")
         for name, body in (("run.sh", run), ("analyze.sh", analyze)):
             path = self.folder / name
-            path.write_text(body)
-            path.chmod(0o755)
+            with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o755), "w") as f:
+                f.write(body)
 
 
 # cuFEP would prepare an edge from scratch if its prep record disappeared.

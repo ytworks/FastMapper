@@ -1,11 +1,22 @@
-"""Optional nvMolKit candidate search. Final RBFE mapping is checked on CPU."""
+"""Isolate optional GPU candidate generation from the CPU planning process."""
 
-import numpy as np
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import warnings
+from contextlib import closing, suppress
+from time import monotonic, sleep
+
 from rdkit import Chem
 
-# Bound both the host mapping arrays and nvMolKit's per-tier GPU batches.
 _HOST_BATCH = 4096
-_GPU_BATCH = 512
+_STARTUP_TIMEOUT = 60
+_MAX_FRAME = 64 * 1024 * 1024
 
 
 class Candidates(dict):
@@ -16,102 +27,188 @@ class Candidates(dict):
         self.timeouts = set()
 
 
-def _fragment(a, b, item):
-    """Validate native index arrays before passing them back into RDKit."""
-    atoms = np.asarray(item.atom_mapping)
-    bonds = np.asarray(item.bond_mapping)
-    if (
-        item.num_bonds < item.num_atoms - 1
-        or atoms.shape != (item.num_atoms, 2)
-        or bonds.shape != (item.num_bonds, 2)
-    ):
-        return None
-    columns = []
-    for array, n, m in (
-        (atoms, a.GetNumAtoms(), b.GetNumAtoms()),
-        (bonds, a.GetNumBonds(), b.GetNumBonds()),
-    ):
-        if array.dtype.kind not in "iu":
-            return None
-        for indices, limit in zip(array.T.tolist(), (n, m)):
-            if len(set(indices)) != len(indices) or any(i < 0 or i >= limit for i in indices):
-                return None
-            columns.append(indices)
-    left, right, edges, other = columns
-    correspondence = dict(zip(left, right))
-    for i, j in zip(edges, other):
-        x, y = a.GetBondWithIdx(i), b.GetBondWithIdx(j)
-        endpoints = {correspondence.get(x.GetBeginAtomIdx()), correspondence.get(x.GetEndAtomIdx())}
-        if endpoints != {y.GetBeginAtomIdx(), y.GetEndAtomIdx()}:
-            return None
-    # Explicitly list the mapped bonds, or RDKit could close a partial ring.
-    return Chem.MolFragmentToSmarts(a, left, edges, isomericSmarts=False)
+def _arm(channel, deadline):
+    if deadline is not None:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        channel.settimeout(remaining)
 
 
-def _load_backend():
-    # Keep CUDA and PyTorch entirely optional for CPU runs.
-    try:
-        from nvmolkit.mcs import findMCS
-        from torch import cuda
+def _send(channel, message, deadline=None):
+    data = json.dumps(message, separators=(",", ":")).encode()
+    if len(data) > _MAX_FRAME:
+        raise ValueError("GPU message too large")
+    _arm(channel, deadline)
+    channel.sendall(len(data).to_bytes(4, "big") + data)
 
-        if not cuda.is_available() or cuda.get_device_capability() < (7, 0):
-            raise RuntimeError("CUDA device with compute capability >= 7.0 required")
-    except Exception as exc:
-        raise RuntimeError(
-            f"GPU MCS unavailable. Check nvMolKit, RDKit and CUDA (docs/gpu.md): {exc}"
-        ) from exc
-    return findMCS
+
+def _receive(channel, deadline=None):
+    # Readiness alone doesn't guarantee receipt of a complete frame. Use the
+    # same absolute deadline for every partial read, including the header.
+    def read(size):
+        data = bytearray()
+        while len(data) < size:
+            _arm(channel, deadline)
+            block = channel.recv(size - len(data))
+            if not block:
+                raise EOFError
+            data.extend(block)
+        return data
+
+    size = int.from_bytes(read(4), "big")
+    if size > _MAX_FRAME:
+        raise ValueError("GPU message too large")
+    message = json.loads(read(size))
+    if not isinstance(message, dict):
+        raise TypeError("Malformed GPU message")
+    if "error" in message:
+        raise RuntimeError(message["error"])
+    return message
+
+
+class GpuSession:
+    """One lazy worker for a search and its appended intermediate ligands."""
+
+    def __init__(self, batch_timeout=60):
+        if not 0 < batch_timeout < float("inf"):
+            raise ValueError("gpu-batch-timeout must be positive and finite")
+        self.batch_timeout = batch_timeout
+        self.failure = None
+        self.event = None
+        self._process = None
+        self._channel = None
+        self._sent = 0
+
+    def _start(self):
+        deadline = monotonic() + _STARTUP_TIMEOUT
+        try:
+            self._channel, child = socket.socketpair()
+            with child:
+                fd = child.fileno()
+                self._process = subprocess.Popen(
+                    [sys.executable, "-m", "fastmapper._gpu_worker", str(fd)],
+                    pass_fds=(fd,),
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            if _receive(self._channel, deadline) != {"ready": True}:
+                raise ValueError("Invalid GPU startup response")
+        except BaseException as exc:
+            self.close(force=True)
+            if not isinstance(exc, Exception):
+                raise
+            if isinstance(exc, TimeoutError):
+                reason = f"startup timeout after {_STARTUP_TIMEOUT:g} s"
+            elif isinstance(exc, EOFError):
+                reason = "worker exited before initialization"
+            else:
+                reason = str(exc)
+            raise RuntimeError(f"GPU MCS unavailable: {reason}. See docs/gpu.md") from exc
+
+    def close(self, *, force=False):
+        """Close idle workers normally, but never wait indefinitely for CUDA."""
+        if self._channel is not None:
+            self._channel.close()
+            self._channel = None
+        process, self._process = self._process, None
+        self._sent = 0
+        if process is None or process.returncode is not None:
+            return
+        if not force:
+            try:
+                process.wait(timeout=0.5)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+        # start_new_session makes the worker PID its private group ID. Keep
+        # that PID unreaped until both signals have gone out. A helper can
+        # ignore TERM and keep captured stdout/stderr open after the worker exits.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            sleep(0.1)
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # macOS can return EPERM for a group with only an exited leader.
+            if process.poll() is None:
+                raise
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=0.5)
+
+    def _request(self, mols, pairs, timeout):
+        deadline = monotonic() + self.batch_timeout
+        _send(
+            self._channel,
+            {
+                "mols": [mol.ToBinary().hex() for mol in mols[self._sent :]],
+                "pairs": pairs,
+                "timeout": timeout,
+            },
+            deadline,
+        )
+        rows = _receive(self._channel, deadline).get("rows")
+        if (
+            not isinstance(rows, list)
+            or len(rows) > len(pairs)
+            or any(value is not None and not isinstance(value, str) for value in rows)
+        ):
+            raise ValueError("Malformed GPU batch response")
+        self._sent = len(mols)
+        return rows
+
+    def search(self, mols, pairs, *, timeout):
+        candidates = Candidates()
+        if not pairs or self.failure:
+            return candidates
+        if self._process is None:
+            self._start()
+        for start in range(0, len(pairs), _HOST_BATCH):
+            chunk = pairs[start : start + _HOST_BATCH]
+            try:
+                rows = self._request(mols, chunk, timeout)
+            except (EOFError, OSError, RuntimeError, TypeError, ValueError, OverflowError) as exc:
+                process = self._process
+                self.close(force=True)
+                if isinstance(exc, TimeoutError):
+                    self.event = "gpu_batch_timeouts"
+                    reason = f"batch timeout after {self.batch_timeout:g} s"
+                    candidates.timeouts.update(chunk)
+                elif isinstance(exc, (EOFError, OSError)):
+                    self.event = "gpu_worker_exits"
+                    reason = f"worker communication failed (exit {process.returncode})"
+                else:
+                    self.event = "gpu_backend_errors"
+                    reason = str(exc)
+                self.failure = f"GPU MCS batch starting at pair {chunk[0]} failed: {reason}"
+                warnings.warn(
+                    f"{self.failure}. Remaining pairs require CPU search.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                break
+            for pair, smarts in zip(chunk, rows):
+                if smarts is None:
+                    candidates.timeouts.add(pair)
+                elif smarts:
+                    candidates[pair] = smarts
+        return candidates
 
 
 def gpu_available() -> bool:
-    """Check library loading and device availability without running an MCS."""
-    try:
-        _load_backend()
-    except RuntimeError:
-        return False
-    return True
+    """Check library and CUDA availability in a disposable worker."""
+    with closing(GpuSession()) as session:
+        try:
+            session._start()
+        except RuntimeError:
+            return False
+        return True
 
 
 def gpu_search(
-    mols: list[Chem.Mol], pairs: list[tuple[int, int]], *, timeout: int
+    mols: list[Chem.Mol], pairs: list[tuple[int, int]], *, timeout: int, batch_timeout: float = 60
 ) -> dict[tuple[int, int], str]:
-    """Return completed, nonempty candidate SMARTS in the supplied pair orientation.
-
-    GPU MCS lacks complete-ring and stereochemistry constraints. Never treat a
-    fragment here as a validated RBFE atom mapping. Timeout is per pair in seconds.
-    """
-    if not pairs:
-        return {}
-    find_mcs = _load_backend()
-    candidates = Candidates()
-    for start in range(0, len(pairs), _HOST_BATCH):
-        chunk = pairs[start : start + _HOST_BATCH]
-        try:
-            batch = find_mcs(
-                mols,
-                mode="pairs",
-                pairs=chunk,
-                atom_compare="elements",
-                bond_compare="order_exact",
-                match_formal_charge=True,
-                ring_matches_ring_only=True,
-                timeout_seconds=timeout,
-                require_gpu=True,
-                batch_size=_GPU_BATCH,
-            )
-            for pair, item in zip(chunk, batch):
-                if item.pair != pair:
-                    continue
-                if item.canceled:
-                    candidates.timeouts.add(pair)
-                    continue
-                if not item.num_atoms:
-                    continue
-                fragment = _fragment(mols[pair[0]], mols[pair[1]], item)
-                if fragment:
-                    candidates[pair] = fragment
-        except Exception as exc:
-            raise RuntimeError(
-                f"nvMolKit GPU MCS failed in batch starting at pair {start}: {exc}"
-            ) from exc
-    return candidates
+    """Return only completed candidates in requested orientation for CPU validation."""
+    with closing(GpuSession(batch_timeout)) as session:
+        return session.search(mols, pairs, timeout=timeout)

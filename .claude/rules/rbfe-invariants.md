@@ -30,7 +30,9 @@
   ranking. Check retry behavior on weak cores, failed matches and timeouts.
 - Treat GPU results as candidates. Check them on CPU, preserving input-pair direction.
   Retry missing or invalid pair results with RDKit. Fail explicitly when the requested
-  GPU backend cannot run. Report partial CPU results and timeouts.
+  GPU backend cannot start. Bound each native batch in an isolated worker. If
+  the initialized worker stalls or exits, warn, record why, retain completed
+  chunks and process all remaining pairs on CPU. Report timeouts separately.
 - A seed can constrain the solution. Compare usable mappings with an unseeded search
   before claiming equivalence. Exclude baseline timeouts and mutually empty results
   from nonempty agreement and report both counts separately.
@@ -57,13 +59,22 @@
 
 ## Engine preparation
 
+- Keep SEQRES and segment boundaries through receptor export. Reject internal
+  sequence gaps and geometric chain breaks before either engine. Warn when
+  sequence verification is unavailable. Never infer a break from numbering alone.
+- Never send provisional stereo to an engine. Validate topology, index
+  partitions and supplied stereo even when a provisional pair is ineligible.
 - Build complex and solvent systems for each selected pair. Only publish jobs
   with matching heavy pairs, consistent effective H maps, finite endpoint energies
   and checked per-ligand charges. Audit native cuFEP mappings without changing cuFEP.
 - Preserve failed and pruned pair diagnostics. Refill from eligible alternatives
   within budget. Report residual components and excluded inputs for each engine.
-- Test representative ordinary and intermediate edges at both endpoints of both
-  legs. Keep production runs separate from preparation and smoke tests.
+- Report representative MD only on surviving ordinary and intermediate edges.
+  If the tested pair was pruned, repeat both legs and endpoints on a survivor.
+  Remove failed and pruned jobs before publication. Keep production runs separate.
+- Preflight dependencies before setup. Publish each engine bundle atomically
+  under its own OS lock. Restore missing shared charges only after checking
+  the plan, settings and charge digest. Never overwrite existing shared files.
 
 ## Evidence
 

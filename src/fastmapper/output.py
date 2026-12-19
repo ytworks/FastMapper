@@ -16,7 +16,8 @@ from . import __version__
 from .atoms import full_molecule, identity, partition
 from .inputs import Series
 from .planner import Plan, Settings
-from .pose import _WATER, Pocket
+from .pose import Pocket
+from .receptor import WATER, pdb_records
 
 
 def _json(path, data):
@@ -35,6 +36,8 @@ def _sdf(path, records):
 def check_destination(destination: Path):
     if destination.is_symlink() or destination.resolve() == Path.cwd().resolve():
         raise ValueError("Output cannot be a symlink or current directory")
+    if destination.is_mount():
+        raise ValueError("Output path is a mount point. Use a new subdirectory instead.")
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
         raise ValueError(f"Output path is not an empty directory: {destination}")
 
@@ -203,41 +206,37 @@ def _write(folder, series, pocket, cfg, result, receptor):
         _portable(folder, receptor, pocket, structures, result, pair_ids, cfg)
 
 
-def _protein(path, target, excluded):
-    """Select one location per atom, keeping supplied protein H, ions and caps."""
-    records = {}
+def _protein(path, target, excluded, excluded_keys=()):
+    """Retain sequence and chain boundaries along with the selected atoms."""
+    lines = []
     extras = set()
     waters = set()
-    with Path(path).open(encoding="utf-8") as stream:
-        for n, line in enumerate(stream):
-            rec = line[:6].strip()
-            if rec == "ENDMDL":
-                break
-            if rec in ("CRYST1", "SSBOND", "TER"):
-                records[n] = ((), line)
-                continue
-            if rec not in ("ATOM", "HETATM"):
-                continue
-            occ = float(line[54:60].strip() or "1")
-            if occ <= 0:
-                continue
+    previous = None
+    for _, segment, rec, line, _ in pdb_records(path):
+        if rec == "TER":
+            if previous is None:
+                continue  # A removed ligand or water may have had its own TER.
+            previous = None
+        elif rec in ("ATOM", "HETATM"):
             residue = line[17:27].strip()
             name = line[17:20].strip().upper()
-            if name in _WATER:
+            if name in WATER:
                 waters.add(residue)
                 continue
             if rec == "HETATM":
-                if residue in excluded:
+                if (segment, residue) in excluded_keys or (
+                    not excluded_keys and residue in excluded
+                ):
                     continue
                 if name not in {"ACE", "NME", "NA", "K", "CL"}:
                     extras.add(residue)
-            priority = (occ, line[16] == " ", line[16] == "A")
-            key = rec, line[12:16], line[17:27]
-            if key not in records or priority > records[key][0]:
-                records[key] = (priority, line[:16] + " " + line[17:])
-    target.write_text(
-        "".join(line.rstrip() + "\n" for _, line in records.values()) + "END\n", encoding="utf-8"
-    )
+            # A completely removed chain between two chains with the same ID
+            # must not cause them to be joined in the exported PDB.
+            if previous is not None and previous[0] != segment and previous[1] == line[21]:
+                lines.append("TER")
+            previous = (segment, line[21])
+        lines.append(line.rstrip())
+    target.write_text("\n".join([*lines, "END", ""]), encoding="utf-8")
     return {
         "water_residues_removed": sorted(waters),
         "unsupported_heterogens": sorted(extras),
@@ -257,7 +256,9 @@ def _portable(folder, receptor, pocket, structures, result, pair_ids, cfg):
         "budget": result.stats["budget"],
         "excluded_inputs": [name for i, name in enumerate(ids) if i not in names],
         "settings": asdict(cfg),
-        "protein": _protein(receptor, common / "protein.pdb", pocket.excluded_residues),
+        "protein": _protein(
+            receptor, common / "protein.pdb", pocket.excluded_residues, pocket.excluded_keys
+        ),
         "ligands": {},
         "edges": [],
         "alternatives": [],

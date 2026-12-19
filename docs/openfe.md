@@ -36,9 +36,13 @@ fastmapper-fep prepare --input results/run01 --engine openfe \
     --preflight all --smoke-test representative
 ```
 
-- `common/protein.pdb` を読み、必要に応じて PDBFixer で欠損原子を補います。
-  OpenMM Modeller で pH 7.4 に基づく不足水素を追加し、`openfe/receptor.pdb` に保存します。
-  内部の欠損残基を検出した場合は停止し、未解像の末端残基は延長しません。自動補完の後も
+- `common/protein.pdb` には入力の `SEQRES` と鎖の境界を残します。PDBFixer が鎖内部の
+  欠損残基を検出した場合は停止します。配列がないか照合できない鎖には警告を出します。
+  鎖 ID の変更と `TER` を境界に、同じ鎖で隣接する残基の C–N 間が 1.6 Å を超えると
+  停止します。C または N が欠けている場合は Cα–Cα 間を確認し、4.2 Å を超えると
+  停止します。距離の検査だけではすべての欠損を検出できません。
+- PDBFixer で欠損原子を補い、未解像の末端残基は延長しません。OpenMM Modeller で
+  pH 7.4 に基づく不足水素を追加し、`openfe/receptor.pdb` に保存します。自動補完の後も
   結合部位のプロトン化、欠損の有無、金属や補因子の扱いを確認してください。
   独立した補因子 SDF や膜系はこのアダプターの対象外です。
   [OpenFE の入力要件](https://docs.openfree.energy/en/latest/guide/setup/input_preparation.html)も参照してください。

@@ -30,6 +30,12 @@ def parser():
     )
     p.add_argument("--timeout", type=int, default=1, help="seconds per MCS attempt")
     p.add_argument(
+        "--gpu-batch-timeout",
+        type=float,
+        default=60,
+        help="wall-clock seconds per GPU batch before switching to CPU",
+    )
+    p.add_argument(
         "--neighbors", type=int, default=8, help="initial same-charge neighbors per ligand"
     )
     p.add_argument(

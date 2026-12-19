@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastmapper"
-version = "0.2.0"
+version = "0.2.1"
 description = "Protein-aware ligand pose transfer and sparse RBFE network planning"
 readme = "README.md"
 requires-python = ">=3.11"

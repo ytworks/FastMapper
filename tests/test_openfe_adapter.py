@@ -93,6 +93,25 @@ def test_failed_leg_is_not_published_or_scheduled(adapter, monkeypatch):
     assert not list(adapter.folder.iterdir())
 
 
+def test_staged_pair_honors_umask_and_can_be_retried(adapter, monkeypatch):
+    def setup(path, leg, mapping, smoke):
+        path.write_text("{}")
+        return mapping, {}
+
+    monkeypatch.setattr(adapter, "_leg", setup)
+    sample = adapter.folder / "sample"
+    sample.mkdir()
+    staged = adapter.folder / "00001"
+    adapter.prepare("00001", "A", "B", {0: 1}, False)
+    assert staged.stat().st_mode == sample.stat().st_mode
+    adapter.discard("00001")
+    adapter.discard("00001")
+    adapter.discard("sample")
+    assert not staged.exists() and sample.exists() and not adapter.prepared
+    adapter.prepare("00001", "A", "B", {0: 1}, True)
+    assert staged.exists() and adapter.prepared == {"00001": ("A", "B")}
+
+
 def test_both_legs_cached_charges_and_relocatable_scripts(adapter, monkeypatch, tmp_path):
     def setup(path, leg, mapping, smoke):
         assert path.stem == leg

@@ -154,17 +154,18 @@ def test_gpu_batch_uses_valid_core_and_falls_back_on_partial_or_missing(monkeypa
     pairs = [(0, 1), (0, 2), (1, 2)]
     calls = []
 
-    def batch(table, requested, *, timeout):
+    def batch(self, table, requested, *, timeout):
         assert table is mols and timeout == 1
         calls.append(requested)
         return {(0, 1): "c1ccccc1", (0, 2): "[#6]:[#6]:[#6]:[#6]"}
 
-    monkeypatch.setattr(gpu, "gpu_search", batch)
+    monkeypatch.setattr(gpu.GpuSession, "search", batch)
     search = mcs.Search(mols, 1, executor, backend="gpu")
     search.evaluate(reversed(pairs))
     search.evaluate(pairs)
     assert calls == [pairs]
     assert search.stats["gpu_requested"] == 3
+    assert search.stats["gpu_fallback_pairs"] == 2
     assert search.results[0, 1].method == "gpu_checked"
     assert search.stats["seeded"] == 2
     assert all(result.size == 6 for result in search.results.values())
@@ -296,7 +297,7 @@ def test_reject_cut_ring_even_when_both_fused_systems_match():
 def test_canceled_gpu_attempt_does_not_penalize_completed_fallback(monkeypatch, executor):
     rows = gpu.Candidates()
     rows.timeouts.add((0, 1))
-    monkeypatch.setattr(gpu, "gpu_search", lambda *args, **kwargs: rows)
+    monkeypatch.setattr(gpu.GpuSession, "search", lambda *args, **kwargs: rows)
     search = mcs.Search(molecules("CCCC", "CCCO"), 1, executor, backend="gpu")
     search.evaluate([(0, 1)])
     result = search.results[0, 1]

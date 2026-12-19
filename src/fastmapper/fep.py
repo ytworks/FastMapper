@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from hashlib import sha256
@@ -18,9 +19,11 @@ from rdkit import Chem
 from .atoms import heavy_view, identity, indexed_identity
 from .mcs import Graph, _strict_components
 from .output import _json, check_destination
+from .publication import digest, engine_lock, recover_charges, share_charges
+from .receptor import check_receptor
 
 
-def _mapping(edge, a, b):
+def _mapping(edge, a, b, *, provisional=False):
     """Check the two partitions and the heavy-atom projection after SDF reload."""
     if Chem.GetFormalCharge(a) != Chem.GetFormalCharge(b):
         raise ValueError("Pair changes net charge")
@@ -48,15 +51,37 @@ def _mapping(edge, a, b):
         ):
             raise ValueError("Invalid mapped hydrogen or parent")
     if tuple(sorted(heavy.items())) not in _strict_components(
-        Graph(heavy_view(a)), Graph(heavy_view(b)), heavy.copy()
+        Graph(heavy_view(a)), Graph(heavy_view(b)), heavy.copy(), check_stereo=not provisional
     ):
         raise ValueError("Chemically invalid or disconnected heavy-atom map")
     return full
 
 
+def _matches_ligand(mol, info):
+    if not info["undefined_stereo"]:
+        return identity(mol) == info["smiles"]
+    # A 3D reader can assign configurations that were left open in the input.
+    # Check the complete graph including H and every stereo constraint that
+    # was actually specified, without promoting the provisional pose.
+    params = Chem.SmilesParserParams()
+    params.removeHs = False
+    declared = Chem.MolFromSmiles(info["smiles"], params)
+    if declared is None:
+        return False
+    declared = Chem.AddHs(declared)
+    if not mol.HasSubstructMatch(declared, useChirality=True):
+        return False
+    # An unspecified isotope in a substructure query can match a labeled
+    # atom. Compare the entire graph with only stereo removed, including H.
+    actual = Chem.Mol(mol)
+    for graph in (actual, declared):
+        Chem.RemoveStereochemistry(graph)
+    return Chem.MolToSmiles(actual) == Chem.MolToSmiles(declared)
+
+
 def load_bundle(root):
     common = root / "common"
-    data = json.loads((common / "manifest.json").read_text())
+    data = json.loads((common / "manifest.json").read_text(encoding="utf-8"))
     if data["schema_version"] != 2 or data["index_base"] != 0 or data["units"] != "angstrom":
         raise ValueError("Expected FastMapper schema 2 in angstroms with zero-based indices")
     for f in ("protein.pdb", "ligands.sdf"):
@@ -79,7 +104,7 @@ def load_bundle(root):
         if (
             m.GetProp("FastMapper_ID") != info["id"]
             or Chem.GetFormalCharge(m) != info["formal_charge"]
-            or (not info["undefined_stereo"] and identity(m) != info["smiles"])
+            or not _matches_ligand(m, info)
             or not np.isfinite(m.GetConformer().GetPositions()).all()
             or any(
                 atom.GetNumImplicitHs()
@@ -102,6 +127,8 @@ def load_bundle(root):
         if len(key) != 2 or key in seen or not 0 < edge["quality"] <= 1:
             raise ValueError("Invalid or duplicate transformation")
         seen.add(key)
+        if tag is None and any(data["ligands"][i]["intermediate"] for i in key):
+            raise ValueError("Only original ligands may appear in alternatives")
         if tag is not None:
             if not re.fullmatch(r"[0-9]{5,}", tag) or tag in tags:
                 raise ValueError("Invalid or duplicate tag")
@@ -118,7 +145,7 @@ def load_bundle(root):
                 for actual, label in zip(pair, (a, b))
             ):
                 raise ValueError(f"Pair {tag} SDF and common ligand poses disagree")
-            record = json.loads((root / "pairs" / f"{tag}.json").read_text())
+            record = json.loads((root / "pairs" / f"{tag}.json").read_text(encoding="utf-8"))
             if (record["id_a"], record["id_b"]) != (
                 data["ligands"][a]["id"],
                 data["ligands"][b]["id"],
@@ -134,7 +161,9 @@ def load_bundle(root):
                 )
             ):
                 raise ValueError(f"Pair {tag} and manifest disagree")
-        _mapping(edge, mols[a], mols[b])
+        # The native gate rejects these edges individually, including alternatives.
+        provisional = any(data["ligands"][i]["undefined_stereo"] for i in key)
+        _mapping(edge, mols[a], mols[b], provisional=provisional)
     if len(tags) != len(data["edges"]) or any(e["tag"] is None for e in data["edges"]):
         raise ValueError("Missing selected tag or tagged alternate")
     return data, mols
@@ -192,35 +221,61 @@ def _prepare(folder, protein, manifest, mols, adapter_class, smoke, platform):
     failed = []
     pruned = []
     graph = nx.Graph()
-    graph.add_nodes_from(mols.keys() - helpers)
+    graph.add_nodes_from(sorted(mols.keys() - helpers))
+
+    def category(edge):
+        return "intermediate" if edge["a"] in helpers or edge["b"] in helpers else "original"
 
     def try_pair(edge, tag):
         a, b = edge["a"], edge["b"]
-        category = "intermediate" if {a, b} & helpers else "original"
-        run_md = smoke and category not in tested
+        run_md = smoke and category(edge) not in tested
         try:
             if metadata[a]["undefined_stereo"] or metadata[b]["undefined_stereo"]:
                 raise ValueError("Undefined stereochemistry")
             result = native.prepare(tag, a, b, dict(edge["all_atom_pairs"]), run_md)
             _validated(edge, result, mols, native.charges, run_md)
+        except (ImportError, OSError, MemoryError):
+            # Missing dependencies, filesystem and resource errors affect the whole run.
+            raise
         except Exception as error:  # noqa: BLE001
             # External engines expose different setup exception types.
+            native.discard(tag)
             failed.append({"tag": tag, "a": a, "b": b, "error": f"{type(error).__name__}: {error}"})
-            return False
+            return
         if run_md:
-            tested.add(category)
+            tested.add(category(edge))
         passed[tag] = {"tag": tag, "a": a, "b": b, "smoke": run_md, "result": result}
         graph.add_edge(a, b, tag=tag)
-        return True
 
     for edge in manifest["edges"]:
         try_pair(edge, edge["tag"])
-    # Discard any partially validated path that no longer connects real inputs.
-    while leaves := [i for i in graph if i in helpers and graph.degree(i) < 2]:
-        for i in leaves:
-            for _, _, tag in graph.edges(i, data="tag"):
-                pruned.append(passed.pop(tag)["tag"])
-            graph.remove_node(i)
+
+    while True:
+        # A failed leg can leave a whole chain of dangling helper edges.
+        while leaves := [i for i in graph if i in helpers and graph.degree(i) < 2]:
+            for i in leaves:
+                for _, _, tag in graph.edges(i, data="tag"):
+                    native.discard(tag)
+                    del passed[tag]
+                    pruned.append(tag)
+                graph.remove_node(i)
+        tested = {category(r) for r in passed.values() if r["smoke"]}
+        if not smoke:
+            break
+        # Rebuild only if the representative was pruned. A failed retry can
+        # break another path, so prune again before picking its replacement.
+        retry = next(
+            (e for e in manifest["edges"] if e["tag"] in passed and category(e) not in tested),
+            None,
+        )
+        if retry is None:
+            break
+        tag = retry["tag"]
+        native.discard(tag)
+        del passed[tag]
+        graph.remove_edge(retry["a"], retry["b"])
+        try_pair(retry, tag)
+
     limit = min(len(manifest["edges"]), manifest["budget"])
     if len(passed) < limit:
         alternatives = sorted(
@@ -235,23 +290,25 @@ def _prepare(folder, protein, manifest, mols, adapter_class, smoke, platform):
                     continue
                 attempted.add(i)
                 try_pair(e, f"R{i:05d}")
-    edges = [(tag, r["a"], r["b"]) for tag, r in passed.items()]
-    native.finalize(edges)
-    charges = {i: native.charges[i] for i, d in graph.degree if d}
-    _json(
-        folder / "charges.json",
-        {"method": "AM1-BCC", "units": "elementary_charge", "charges": charges},
-    )
+    prepared = [passed[tag] for tag in sorted(passed)]
+    if prepared:
+        native.finalize([(r["tag"], r["a"], r["b"]) for r in prepared])
+        charges = {i: native.charges[i] for i, d in sorted(graph.degree) if d}
+        _json(
+            folder / "charges.json",
+            {"method": "AM1-BCC", "units": "elementary_charge", "charges": charges},
+        )
     components = sorted(sorted(group) for group in nx.connected_components(graph))
+    excluded = manifest.get("excluded_inputs", [])
     return {
-        "prepared": list(passed.values()),
+        "prepared": prepared,
         "failed": failed,
         "pruned": pruned,
         "components": components,
-        "smoke_tested": sorted(tested),
+        "smoke_tested": sorted({category(r) for r in prepared if r["smoke"]}),
         "budget": manifest["budget"],
-        "connected": len(components) == 1 and not manifest.get("excluded_inputs"),
-        "excluded_inputs": manifest.get("excluded_inputs", []),
+        "connected": bool(prepared) and len(components) == 1 and not excluded,
+        "excluded_inputs": excluded,
         "input_sha256": manifest["sha256"],
     }
 
@@ -263,45 +320,84 @@ def prepare(root, engine, smoke=True, adapter_class=None, *, platform="cuda"):
         raise ValueError("Unknown engine")
     if platform not in {"cuda", "cpu"}:
         raise ValueError("Unknown production platform")
-    # An engine can take minutes per ligand. Avoid starting a second expensive
-    # preparation for the same destination while the first is still staging.
-    lock = root / f".{engine}.preparing"
-    lock.mkdir()
-    try:
+    with engine_lock(root, engine):
         return _publish(root, engine, smoke, adapter_class, platform)
-    finally:
-        lock.rmdir()
+
+
+def _check_environment(engine):
+    # Both native workflows use AmberTools AM1-BCC and generate CLI launchers.
+    missing = [name for name in ("sqm", "antechamber", engine) if not shutil.which(name)]
+    if missing:
+        raise RuntimeError(f"Missing executable(s) on PATH for {engine}: {', '.join(missing)}")
+    for name in ("openmm", "openff.toolkit", "pdbfixer", engine):
+        import_module(name)
+    if engine == "cufep":
+        for name in ("kartograf", "lomap", "cufep.rbfe.prep"):
+            import_module(name)
 
 
 def _publish(root, engine, smoke, adapter_class, platform):
     target = root / engine
-    check_destination(target)
-    charge_path = root / "common" / "charges"
+    common = root / "common"
+    charge_path = common / "charges"
     charge_file = charge_path / f"{engine}.json"
-    if charge_path.is_symlink() or charge_file.is_symlink() or charge_file.exists():
-        raise FileExistsError(f"Cannot overwrite existing charges at {charge_file}")
+    if common.is_symlink() or charge_path.is_symlink() or charge_file.is_symlink():
+        raise ValueError(f"Cannot publish charges through a symlink: {charge_file}")
+    if target.is_symlink():
+        raise ValueError(f"Cannot publish through a symlink: {target}")
+    manifest_hash = digest(common / "manifest.json")
     manifest, mols = load_bundle(root)
+    if manifest_hash != digest(common / "manifest.json"):
+        raise ValueError("Input changed during validation")
+    if target.is_dir() and not charge_file.exists():
+        recovered = recover_charges(target, charge_file, manifest, platform, smoke)
+        if recovered is not None:
+            print(
+                f"{engine}: restored missing shared charges from validated bundle", file=sys.stderr
+            )
+            return recovered
+    check_destination(target)
+    if charge_file.exists():
+        raise FileExistsError(f"Cannot overwrite existing charges at {charge_file}")
+    if charge_path.exists() and not charge_path.is_dir():
+        raise ValueError(f"Expected a directory at {charge_path}")
+    receptor = None
     if adapter_class is None:
+        _check_environment(engine)
+        receptor = check_receptor(common / "protein.pdb")
+        for warning in receptor["warnings"]:
+            print(f"{engine} receptor warning: {warning}", file=sys.stderr)
         adapter_class = import_module(f".engines.{engine}", __package__).Adapter
     with TemporaryDirectory(dir=root, prefix=f".{engine}-") as tmp:
         folder = Path(tmp) / "bundle"
         folder.mkdir()
         report = _prepare(
-            folder, root / "common" / "protein.pdb", manifest, mols, adapter_class, smoke, platform
+            folder, common / "protein.pdb", manifest, mols, adapter_class, smoke, platform
         )
-        report["engine"] = engine
-        report["production_platform"] = platform
+        report.update(
+            engine=engine,
+            production_platform=platform,
+            smoke_requested=smoke,
+            manifest_sha256=manifest_hash,
+            receptor=receptor,
+        )
+        if manifest_hash != digest(common / "manifest.json") or any(
+            digest(common / name) != manifest["sha256"][name]
+            for name in ("protein.pdb", "ligands.sdf")
+        ):
+            raise ValueError("Input changed during preparation")
+        if report["prepared"]:
+            report["charges_sha256"] = digest(folder / "charges.json")
+        else:
+            # Keep only diagnostics when all edges failed chemical or system checks.
+            folder = Path(tmp) / "diagnostics"
+            folder.mkdir()
         _json(folder / "report.json", report)
         check_destination(target)
-        # Publish the complete charge file without overwriting a concurrent run.
-        charge_path.mkdir(exist_ok=True)
-        os.link(folder / "charges.json", charge_file)
-        try:
-            folder.rename(target)
-        except OSError:
-            if charge_file.samefile(folder / "charges.json"):
-                charge_file.unlink()
-            raise
+        folder.rename(target)
+        if report["prepared"]:
+            # A crash from here on can be repaired without rebuilding any system.
+            share_charges(target / "charges.json", charge_file)
     return report
 
 
@@ -366,6 +462,7 @@ def main(argv=None):
             )
         except (
             ImportError,
+            MemoryError,
             OSError,
             ValueError,
             RuntimeError,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import combinations
@@ -44,6 +45,7 @@ class Settings:
     max_intermediates_per_path: int = 2
     hard_quality: float = 0.45
     min_improvement: float = 0.10
+    gpu_batch_timeout: float = 60
 
     def __post_init__(self):
         if self.intermediates not in {
@@ -66,6 +68,8 @@ class Settings:
 
         if self.backend not in {"cpu", "gpu"}:
             raise ValueError("Unknown backend")
+        if not 0 < self.gpu_batch_timeout < float("inf"):
+            raise ValueError("gpu-batch-timeout must be positive and finite")
         if min(self.workers, self.timeout, self.neighbors, self.conformers) < 1:
             raise ValueError("workers, timeout, neighbors, conformers must be positive")
         if min(self.rounds, self.max_clashes, self.max_changes, self.seed) < 0:
@@ -273,8 +277,18 @@ def plan(series: Series, pocket: Pocket, cfg: Settings) -> Plan:
     n = len(mols)
     candidates, quality = {}, {}
     initial = network.neighbors(mols, cfg.neighbors)
-    with ThreadPoolExecutor(cfg.workers) as pool:
-        search = Search(mols, cfg.timeout, pool, backend=cfg.backend)
+    with (
+        ThreadPoolExecutor(cfg.workers) as pool,
+        closing(
+            Search(
+                mols,
+                cfg.timeout,
+                pool,
+                backend=cfg.backend,
+                gpu_batch_timeout=cfg.gpu_batch_timeout,
+            )
+        ) as search,
+    ):
         anchors = {_pair(i, ref) for i in range(n) if i != ref}
         search.evaluate(initial.keys() | anchors)
         after_search = perf_counter()
@@ -340,6 +354,8 @@ def plan(series: Series, pocket: Pocket, cfg: Settings) -> Plan:
             components=len(groups),
             cycles=len(selected) - n + len(groups),
         )
+        if search.gpu is not None and search.gpu.failure:
+            stats["gpu_fallback_reason"] = search.gpu.failure
         times = {
             "initial_search": after_search - start,
             "poses": after_poses - after_search,

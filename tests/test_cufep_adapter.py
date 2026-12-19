@@ -142,6 +142,22 @@ def test_second_leg_failure_does_not_publish(native, monkeypatch):
     assert not adapter.prepared
 
 
+def test_staged_pair_honors_umask_and_can_be_retried(native):
+    adapter, calls = native
+    sample = adapter.folder / "sample"
+    sample.mkdir()
+    staged = adapter.folder / "001"
+    adapter.prepare("001", "L0", "L1", REQUEST, False)
+    assert staged.stat().st_mode == sample.stat().st_mode
+    adapter.discard("001")
+    adapter.discard("001")
+    adapter.discard("sample")
+    assert not staged.exists() and sample.exists() and not adapter.prepared
+    adapter.prepare("001", "L0", "L1", REQUEST, True)
+    assert staged.exists() and adapter.prepared == {"001": ("L0", "L1")}
+    assert calls.count("resolve") == 1
+
+
 def test_component_launchers_are_portable_and_guard_native_prep(native, tmp_path):
     adapter, calls = native
     edges = [("001", "L0", "L1"), ("002", "L2", "L3")]
