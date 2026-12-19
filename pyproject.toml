@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastmapper"
+version = "0.1.0"
+description = "Protein-aware ligand pose transfer and sparse RBFE network planning"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "rdkit>=2025.3.1",
+    "numpy>=1.26",
+    "scipy>=1.12",
+    "networkx>=3.3",
+]
+
+[project.optional-dependencies]
+gpu = ["nvmolkit==0.8.0; sys_platform == 'linux' and platform_machine == 'x86_64'"]
+dev = ["pytest>=8", "ruff>=0.9"]
+
+[project.scripts]
+fastmapper = "fastmapper.cli:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100

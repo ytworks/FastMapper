@@ -1,0 +1,4 @@
+{"python": "3.12.15", "rdkit": "2026.09.3"}
+{"target": "tyk2", "nonreference": 12, "scored": 12, "missing": [], "structure_mismatch": [], "under_2_angstrom": 12, "median_angstrom": 0.24872984995208944}
+{"target": "p38", "nonreference": 28, "scored": 28, "missing": [], "structure_mismatch": [], "under_2_angstrom": 25, "median_angstrom": 0.902715015894608}
+{"target": "hif2a", "nonreference": 36, "scored": 36, "missing": [], "structure_mismatch": [], "under_2_angstrom": 36, "median_angstrom": 0.4250346727784571}

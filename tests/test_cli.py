@@ -1,0 +1,207 @@
+import csv
+import json
+from pathlib import Path
+
+import networkx as nx
+import numpy as np
+import pytest
+from rdkit import Chem
+from rdkit.Chem import AllChem
+
+from fastmapper.cli import main
+from fastmapper.inputs import read_series
+from fastmapper.mcs import Graph
+from fastmapper.planner import Settings, _geometry, _intact_rings
+from fastmapper.pose import extend_anchor
+
+
+@pytest.fixture
+def inputs(tmp_path):
+    mol = Chem.AddHs(Chem.MolFromSmiles("O=C(N)c1ccccc1"))
+    assert AllChem.EmbedMolecule(mol, randomSeed=12) == 0
+    # Noncanonical atom order and a pose far from the origin.
+    conf = mol.GetConformer()
+    conf.SetPositions(conf.GetPositions() + [11, 23, -8])
+    with Chem.SDWriter(str(tmp_path / "ref.sdf")) as w:
+        w.write(mol)
+    (tmp_path / "input.csv").write_text(
+        "\ufeffID,SMILES,unused\nA,NC(=O)c1ccc(F)cc1,x\n"
+        "R,NC(=O)c1ccccc1,x\nB,NC(=O)c1ccc(Cl)cc1,x\n"
+        "C,NC(=O)c1ccc(C)cc1,x\nR-alias,O=C(N)c1ccccc1,x\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pocket.pdb").write_text(
+        "ATOM      1  CA  ALA A   1      11.000  23.000  -2.000  1.00  0.00           C  \nEND\n"
+    )
+    return [
+        "--csv",
+        str(tmp_path / "input.csv"),
+        "--reference",
+        str(tmp_path / "ref.sdf"),
+        "--pdb",
+        str(tmp_path / "pocket.pdb"),
+        "--out",
+        str(tmp_path / "results"),
+        "--conformers",
+        "2",
+        "--workers",
+        "2",
+    ]
+
+
+def test_cli_end_to_end(inputs, tmp_path):
+    out = tmp_path / "results"
+    out.mkdir()
+    assert main(inputs) == 0
+    report = json.loads((out / "report.json").read_text())
+    assert report["reference"] == "R" and report["aliases"] == {"R-alias": "R"}
+    assert report["connected"] and report["stats"]["cycles"] == 1
+    assert report["stats"]["unique_pairs"] == 6
+    assert len(report["cycle_checks"]) == 1
+    assert report["cycle_checks"][0]["retained_atoms"] >= 5
+    assert not report["cycle_checks"][0]["mismatches"]
+    graph = nx.read_graphml(out / "network.graphml")
+    assert graph.number_of_edges() == 4
+    assert {d["ligand_id"] for _, d in graph.nodes(data=True)} == set("ARBC")
+    poses = {m.GetProp("_Name"): m for m in Chem.SDMolSupplier(str(out / "poses.sdf"))}
+    assert set(poses) == set("ARBC")
+    ref = next(iter(Chem.SDMolSupplier(str(tmp_path / "ref.sdf"))))
+    assert np.array_equal(
+        ref.GetConformer().GetPositions(), poses["R"].GetConformer().GetPositions()
+    )
+    with (out / "pairs.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 4
+    for row in rows:
+        a, b = Chem.SDMolSupplier(str(out / row["sdf"]))
+        info = json.loads((out / row["json"]).read_text())
+        assert info["index_base"] == 0 and info["formal_charge"] == 0
+        for key, mol in [("id_a", a), ("id_b", b)]:
+            assert row[key] == mol.GetProp("_Name") == info[key]
+            assert np.array_equal(
+                mol.GetConformer().GetPositions(), poses[row[key]].GetConformer().GetPositions()
+            )
+        left, right = zip(*info["atom_pairs"])
+        for suffix, indices, mol in [("a", left, a), ("b", right, b)]:
+            assert sorted(list(indices) + info[f"unmapped_{suffix}"]) == list(
+                range(mol.GetNumAtoms())
+            )
+        assert all(
+            a.GetAtomWithIdx(i).GetAtomicNum() == b.GetAtomWithIdx(j).GetAtomicNum()
+            for i, j in info["atom_pairs"]
+        )
+        d = (
+            a.GetConformer().GetPositions()[list(left)]
+            - b.GetConformer().GetPositions()[list(right)]
+        )
+        assert np.sqrt(np.square(d).sum() / len(left)) == pytest.approx(info["rmsd"], abs=0.0002)
+    # Protect existing results.
+    assert main(inputs) == 2
+    assert report == json.loads((out / "report.json").read_text())
+
+
+@pytest.mark.parametrize("flags,expected", [(["--tree-only"], 3), (["--budget", "5"], 5)])
+def test_count_controls(inputs, tmp_path, flags, expected):
+    assert main(inputs + flags) == 0
+    report = json.loads((tmp_path / "results/report.json").read_text())
+    assert report["stats"]["selected"] == expected
+
+
+def test_too_small_budget(inputs, tmp_path):
+    assert main(inputs + ["--budget", "2"]) == 2
+    assert not (tmp_path / "results").exists()
+
+
+def test_partial_network(inputs, tmp_path):
+    with (tmp_path / "input.csv").open("a") as f:
+        f.write("ion,[NH3+]Cc1ccccc1\nunknown,CC(O)c1ccccc1\nno_anchor,CCC\n")
+    assert main(inputs) == 3
+    report = json.loads((tmp_path / "results/report.json").read_text())
+    assert set(report["isolates"]) == {"ion", "unknown", "no_anchor"}
+    info = {x["id"]: x for x in report["ligands"]}
+    assert info["unknown"]["undefined_stereo"]
+    assert not info["unknown"]["eligible"] and not info["no_anchor"]["has_pose"]
+    assert info["ion"]["charge"] == 1
+    assert all(
+        "ion" not in line for line in (tmp_path / "results/pairs.csv").read_text().splitlines()[1:]
+    )
+
+
+def test_no_header_and_reference_id(inputs):
+    path, ref = Path(inputs[1]), Path(inputs[3])
+    path.write_text("A,NC(=O)c1ccc(F)cc1\nR,NC(=O)c1ccccc1\n")
+    assert read_series(path, ref, "R").ref == 1
+    with pytest.raises(ValueError, match="unique match"):
+        read_series(path, ref, "A")
+    with pytest.raises(ValueError, match="Unknown"):
+        read_series(path, ref, "missing")
+
+
+@pytest.mark.parametrize("line", ["R,CCC", "Z,CCC.Cl", "X,bad", "Y,", "Z,CCC garbage", "other"])
+def test_invalid_input(inputs, tmp_path, line):
+    with (tmp_path / "input.csv").open("a") as f:
+        f.write(line + "\n")
+    assert main(inputs) == 2 and not (tmp_path / "results").exists()
+
+
+def test_two_dimensional_reference(inputs, tmp_path):
+    ref = Chem.MolFromSmiles("NC(=O)c1ccccc1")
+    AllChem.Compute2DCoords(ref)
+    with Chem.SDWriter(str(tmp_path / "flat.sdf")) as writer:
+        writer.write(ref)
+    with pytest.raises(ValueError, match="3D"):
+        read_series(tmp_path / "input.csv", tmp_path / "flat.sdf")
+
+
+def test_symmetry_and_no_fitting():
+    a = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0]])
+    b = a[::-1]
+    opts = [[(0, 0), (1, 1), (2, 2)], [(0, 2), (1, 1), (2, 0)]]
+    assert _geometry(opts, a, b, Settings()) == (opts[1], 0, 0, False)
+    assert _geometry(opts, a, b + 3, Settings())[-1]
+
+
+def test_fused_ring_cut_is_not_eligible():
+    mol = Chem.MolFromSmiles("c1ccc2c(c1)CCC2")
+    assert not _intact_rings(Graph(mol), set(range(6)))
+    assert _intact_rings(Graph(mol), set(range(9)))
+
+
+def test_distal_anchor_preserves_ring_across_linker_change():
+    a, b = map(Chem.MolFromSmiles, ["c1ccccc1Oc2ccccc2", "c1ccccc1Sc2ccccc2"])
+    core = tuple((i, i) for i in range(6))
+    options = extend_anchor(a, b, [core])
+    assert len(options) == 2 and all(len(m) == 12 for m in options)
+    assert all(i != 6 and j != 6 for m in options for i, j in m)
+
+
+def test_cycle_check_reports_atom_permutation():
+    from fastmapper.output import _cycle_checks
+
+    graph = nx.cycle_graph(3)
+    rows = {
+        (0, 1): {"mapping": [(0, 0), (1, 1)]},
+        (1, 2): {"mapping": [(0, 0), (1, 1)]},
+        (0, 2): {"mapping": [(0, 1), (1, 0)]},
+    }
+    (result,) = _cycle_checks(graph, ["a", "b", "c"], rows)
+    assert result["retained_atoms"] == 2
+    assert sorted(result["mismatches"]) == [[0, 1], [1, 0]]
+
+
+def test_failed_minimization_is_excluded(inputs, tmp_path, monkeypatch):
+    from fastmapper import planner
+
+    real = planner.generate_pose
+
+    def failed(*args, **kwargs):
+        pose, info = real(*args, **kwargs)
+        return pose, dict(info, converged=False)
+
+    monkeypatch.setattr(planner, "generate_pose", failed)
+    assert main(inputs) == 3
+    report = json.loads((tmp_path / "results/report.json").read_text())
+    assert report["stats"]["selected"] == 0 and len(report["isolates"]) == 4
+    assert all(
+        x.get("reason") == "minimization_failed" for x in report["ligands"] if x["id"] != "R"
+    )
