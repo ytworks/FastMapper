@@ -57,7 +57,7 @@ L03,NC(=O)c1ccc(Cl)cc1
 | `poses.sdf` | 作成できた全ポーズ。ペアから外れたものも含むため `Eligible` を確認 |
 | `candidates.csv` | 評価した変換候補、再探索・時間切れ、判定理由。配置専用の参照比較は含まない |
 | `intermediates.csv` | 採用した中間体のID、SMILES、親ペアの一覧 |
-| `common/` | 準備用の受容体PDB、適格な全原子リガンドSDF、変換・予備候補・ID対応を含むmanifest |
+| [`common/`](docs/format.md) | 準備用の受容体PDB、適格な全原子リガンドSDF、変換・予備候補・ID対応を含むmanifest |
 | `network.graphml` | リガンドID、電荷、辺の品質とペア番号を含む無向グラフ |
 | `report.json` | 実行設定、時間、リガンドごとの状態、連結成分、孤立点、橋、閉路ごとの原子対応検査 |
 

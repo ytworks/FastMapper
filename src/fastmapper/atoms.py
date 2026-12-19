@@ -92,3 +92,29 @@ def indexed_identity(mol):
     for atom in copy.GetAtoms():
         atom.SetAtomMapNum(atom.GetIdx() + 1)
     return Chem.MolToSmiles(copy)
+
+
+def validate_roundtrip(original, restored, *, engine, atol):
+    """Reject changes in atom identity, stereochemistry or the receptor frame."""
+
+    def labels(mol):
+        return [(a.GetAtomicNum(), a.GetIsotope(), a.GetFormalCharge()) for a in mol.GetAtoms()]
+
+    if labels(original) != labels(restored):
+        raise ValueError(f"{engine} changed ligand atom identities or atom order")
+    if indexed_identity(original) != indexed_identity(restored):
+        # Distinguish loss of a stereo tag from changed bonds without mutating
+        # either input. The two cases are both ineligible.
+        a, b = Chem.Mol(original), Chem.Mol(restored)
+        Chem.RemoveStereochemistry(a)
+        Chem.RemoveStereochemistry(b)
+        if indexed_identity(a) == indexed_identity(b):
+            raise ValueError(f"{engine} changed or discarded ligand stereochemistry")
+        raise ValueError(f"{engine} changed ligand connectivity or atom order")
+    if not np.allclose(
+        original.GetConformer().GetPositions(),
+        restored.GetConformer().GetPositions(),
+        atol=atol,
+        rtol=0,
+    ):
+        raise ValueError(f"{engine} changed ligand coordinates or atom order")

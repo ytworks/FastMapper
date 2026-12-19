@@ -13,7 +13,7 @@ import networkx as nx
 import numpy as np
 from rdkit import Chem
 
-from ..atoms import indexed_identity
+from ..atoms import validate_roundtrip
 
 
 def _config(protein, ligands, output, edges):
@@ -42,20 +42,7 @@ def _config(protein, ligands, output, edges):
 
 
 def _validate_ligand(original, restored):
-    def labels(m):
-        return [(a.GetAtomicNum(), a.GetIsotope(), a.GetFormalCharge()) for a in m.GetAtoms()]
-
-    if (
-        labels(original) != labels(restored)
-        or indexed_identity(original) != indexed_identity(restored)
-        or not np.allclose(
-            original.GetConformer().GetPositions(),
-            restored.GetConformer().GetPositions(),
-            atol=1e-4,  # SDF V2000 writes four decimal places in angstroms.
-            rtol=0,
-        )
-    ):
-        raise ValueError("cuFEP changed the ligand chemistry, atom order or coordinates")
+    validate_roundtrip(original, restored, engine="cuFEP", atol=1e-4)
 
 
 def _heavy(a, b, mapping):

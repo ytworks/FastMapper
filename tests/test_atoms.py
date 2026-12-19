@@ -65,3 +65,15 @@ def test_engine_aromaticity_comparison_keeps_p38_pyridone_bonds():
         with pytest.raises(ValueError):
             check(original, other)
     assert Chem.MolToSmiles(original) != Chem.MolToSmiles(mdl)
+
+
+def test_engine_reports_missing_relative_ring_stereo_even_with_identical_coordinates():
+    from fastmapper.engines import cufep, openfe
+
+    original = Chem.AddHs(Chem.MolFromSmiles("N[C@H]1CC[C@H](O)CC1"))
+    assert AllChem.EmbedMolecule(original, randomSeed=101) == 0
+    restored = Chem.Mol(original)
+    Chem.RemoveStereochemistry(restored)
+    for check in (cufep._validate_ligand, openfe._verify_ligand):
+        with pytest.raises(ValueError, match="stereochemistry"):
+            check(original, restored)

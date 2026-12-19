@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from rdkit import Chem
 
-from ..atoms import indexed_identity
+from ..atoms import validate_roundtrip
 
 _LEGS = ("solvent", "complex")
 _VERSION = "1.13.0"
@@ -59,20 +59,8 @@ def _receptor(source: Path, destination: Path):
     }
 
 
-def _verify_ligand(mol, other):
-    """A positional map is invalid after an atom permutation, even of equivalent H."""
-    if (
-        indexed_identity(mol) != indexed_identity(other)
-        or [a.GetAtomicNum() for a in mol.GetAtoms()]
-        != [a.GetAtomicNum() for a in other.GetAtoms()]
-        or not np.allclose(
-            mol.GetConformer().GetPositions(),
-            other.GetConformer().GetPositions(),
-            rtol=0,
-            atol=1e-5,
-        )
-    ):
-        raise ValueError("OpenFE changed the ligand chemistry, atom order or coordinates")
+def _verify_ligand(original, restored):
+    validate_roundtrip(original, restored, engine="OpenFE", atol=1e-5)
 
 
 def _charge(name, mol):

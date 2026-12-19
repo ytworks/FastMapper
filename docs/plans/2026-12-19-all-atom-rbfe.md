@@ -1,6 +1,6 @@
 # All-atom RBFE preparation
 
-Status: In progress
+Status: Done
 
 Refs: [PR 1 review](https://github.com/ytworks/FastMapper/pull/1#issuecomment-7862351378),
 [IMERGE-FEP](https://pmc.ncbi.nlm.nih.gov/articles/PMC11891892/),
@@ -41,3 +41,17 @@ accounting, destination safety, hydrogen-aware SDF/JSON round trips, intermediat
 selection under tight budgets and engine mismatch rejection. Compare 0.1, off,
 bridge and auto on the three OpenFF development series. Check 1,150 MCS pairs
 separately from planning. Record real-device and engine validation separately.
+
+## Outcome
+
+[Development benchmarks](../../benchmarks/README.md) compare the three modes,
+the previous 84-pair cap and 1,150 all-pairs CPU searches. The 84-pair plan has
+1/1/3 components and the default 88-pair plan retains four additional cycles.
+All 88 selected pairs were checked for each engine. With validated alternatives,
+OpenFE prepared 88 pairs and cuFEP prepared 83, with 342 hybrid systems and 40
+short endpoint trajectories across both engines. See the [portable format](../format.md).
+
+Residual components reflect rejected transformations, lost relative ring stereo
+during conversion and AM1-BCC convergence failures. Inspect the actual network
+for each engine. GPU device checks for the revised code, production simulations
+and independent validation of binding free energies remain outstanding.

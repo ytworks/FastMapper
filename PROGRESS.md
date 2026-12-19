@@ -15,21 +15,33 @@ Production simulations and free-energy estimation belong to the downstream engin
 
 - Version 0.2.0. See [the CLI guide](README.md) for CPU RDKit, optional nvMolKit,
   intermediate selection, schema 2, engine preparation and output conventions.
-- [All-atom RBFE preparation](docs/plans/2026-12-19-all-atom-rbfe.md) is in native
-  validation. All 14 PR review issues have corresponding fixes or documentation.
+- [All-atom RBFE preparation](docs/plans/2026-12-19-all-atom-rbfe.md) is implemented.
+  All 14 PR review issues have corresponding fixes or documentation.
 - [OpenFF development series](benchmarks/README.md) on macOS arm64 with Python
   3.12.15 and RDKit 2026.09.3. Of 76 held-out poses, 73 had RMSD below 2 Å.
   With 84 pairs as in 0.1, component counts fell from 1/4/8 to 1/1/3 for TYK2,
   p38 and HIF2α. Defaults spend 88 pairs, with 11 independent cycles.
   The 1,150-pair CPU MCS comparison is separate from sparse planning.
 - [OpenFE](docs/openfe.md) and [cuFEP](docs/cufep.md) passed real CPU tests on
-  synthetic systems. Full-series validation is underway. Rejected mappings can
-  change the final network per engine. Inspect each report before production.
+  synthetic systems. The 88 selected transformations were screened for each
+  engine. Including replacements, OpenFE and cuFEP prepared 88 and 83 pairs,
+  respectively. Their networks have 1/2/4 and 1/2/16 components. Inspect each
+  report for lost ring stereo, charge failures and native mapping rejections.
+- 141 CPU tests passed. The engine environment passed 143 including both native
+  tests. The GPU device test was skipped. See the [portable format](docs/format.md).
 - HIF2α remains split. Virtual molecules need protonation and pose review. No
   independent validation or ΔΔG measurements. Updated nvMolKit code has mock
   coverage. Real-device retesting and GPU performance remain pending.
 
 ## Change Log
+
+### 2026-12-19 — [progress] Audit the full engine runs
+
+- Both engines checked all selected edges. Prepared 342 complex or solvent systems
+  with finite energies at 684 endpoints and ran 40 short MD trajectories. See
+  `benchmarks/measurements/v02-engines.jsonl` and `benchmarks/README.md`.
+- Distinguished lost stereochemistry from other conversion errors. Device
+  validation for the revised NVIDIA code and production runs remain pending.
 
 ### 2026-12-19 — [progress] Prepare all-atom networks and native engines
 
