@@ -13,10 +13,16 @@ Linux x86_64、Compute Capability 7.0 以上の NVIDIA GPU、CUDA 12.6 以降に
 nvidia-smi
 uv venv --python 3.12 .venv-gpu
 source .venv-gpu/bin/activate
-uv pip install --torch-backend=cu128 '.[gpu]' pytest
+uv pip install --torch-backend=cu128 -e '.[gpu]' pytest
 python -c 'from fastmapper.gpu import gpu_available; assert gpu_available(), "GPU unavailable"'
-python -m pytest -q tests/test_gpu.py::test_gpu_real_device
+FASTMAPPER_TEST_GPU=1 python -m pytest -q -rs tests/test_gpu.py::test_gpu_real_device
 ```
+
+開発時は編集可能インストールを使います。ワーカーは親が読み込んだ FastMapper と同じ場所を優先し、起動時に両者の場所が一致することを確認します。別の環境にある古いコピーを読み込むと起動エラーになります。
+
+通常のテストでは、nvMolKit または PyTorch が未インストールの場合と、対応する CUDA デバイスがない場合に実機テストをスキップします。上記の `FASTMAPPER_TEST_GPU=1` を指定すると、これらの場合も失敗になります。ワーカーの起動失敗やインストール済みライブラリの読み込みエラーは常に失敗です。
+
+実機テストはまず小分子 2 ペアで GPU の探索結果を検査します。次に、過去に停止した 1 ペアをバッチ上限 10 秒で探索し、GPU が完了した場合も CPU で復旧した場合も、最終的な原子対応の候補が CPU 版と一致することを確認します。
 
 動作確認後、[実行例](../README.md)のバックエンドに `--backend gpu` を指定します。小さな系列では CUDA の初期化やデータ転送が支配的になる場合があります。速度比較には同じ RDKit、入力、乱数シード、CPU 並列度を使い、初回起動と繰り返し実行を分けて測定してください。
 

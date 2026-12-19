@@ -67,6 +67,29 @@ def test_pocket_must_surround_reference(reference, tmp_path):
         read_pocket(path, reference)
 
 
+def test_zero_occupancy_used_for_cocrystal_identity_only(reference, tmp_path):
+    xyz = reference.GetConformer().GetPositions()
+    path, exported = tmp_path / "source.pdb", tmp_path / "protein.pdb"
+    path.write_text(
+        pdb_atom(1, xyz[0] + [5, 0, 0])
+        + pdb_atom(2, xyz[0], name=" CB ", occ=0)
+        + pdb_atom(3, xyz[0], residue="HOH", name=" O  ", symbol="O", occ=0)
+        + "".join(
+            pdb_atom(i + 4, pt, residue="LIG", name=f" C{i}", occ=int(i < 3))
+            for i, pt in enumerate(xyz)
+        )
+    )
+    pocket = read_pocket(path, reference)
+    assert pocket.tree.n == 1
+    assert pocket.excluded_residues == ("LIG A   1",)
+    with pytest.warns(RuntimeWarning, match="1 zero-occupancy"):
+        report = _protein(path, exported, pocket.excluded_residues, pocket.excluded_keys)
+    assert not report["unsupported_heterogens"]
+    assert report["water_residues_removed"] == ["HOH A   1"]
+    pdb = exported.read_text()
+    assert " CB " in pdb and "LIG" not in pdb and "HOH" not in pdb
+
+
 def test_pocket_and_bundle_agree_on_repeated_chain_ids_and_annotations(reference, tmp_path):
     xyz = reference.GetConformer().GetPositions()
     path, exported = tmp_path / "source.pdb", tmp_path / "protein.pdb"
@@ -108,9 +131,12 @@ def test_md_water_and_heterogen_hydrogens_without_element(reference, tmp_path):
         )
         + pdb_atom(9, xyz + 3, residue="HG ", name="HG", symbol="")
         + pdb_atom(10, xyz + 4, residue="LIG", name="HG2", symbol="Hg")
+        + pdb_atom(11, xyz + 2, residue="EMC", name="HG", symbol="")
+        + pdb_atom(12, xyz + 2, residue="MBO", name="HG", symbol="")
+        + pdb_atom(13, xyz + 2, residue="MBO", name=" HG ", symbol="H")
     )
     pocket = read_pocket(path, reference)
-    assert pocket.tree.n == 2
+    assert pocket.tree.n == 4
     assert all(r == Chem.GetPeriodicTable().GetRvdw(80) for r in pocket.radii)
 
 

@@ -4,6 +4,7 @@ import csv
 import json
 import os
 import stat
+import warnings
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
@@ -17,7 +18,7 @@ from .atoms import full_molecule, identity, partition
 from .inputs import Series
 from .planner import Plan, Settings
 from .pose import Pocket
-from .receptor import WATER, pdb_records
+from .receptor import WATER, pdb_records, zero_occupancy_warning
 
 
 def _json(path, data):
@@ -211,8 +212,9 @@ def _protein(path, target, excluded, excluded_keys=()):
     lines = []
     extras = set()
     waters = set()
+    zero_occupancy = []
     previous = None
-    for _, segment, rec, line, _ in pdb_records(path):
+    for n, segment, rec, line, _, occupancy in pdb_records(path):
         if rec == "TER":
             if previous is None:
                 continue  # A removed ligand or water may have had its own TER.
@@ -230,6 +232,15 @@ def _protein(path, target, excluded, excluded_keys=()):
                     continue
                 if name not in {"ACE", "NME", "NA", "K", "CL"}:
                     extras.add(residue)
+            if occupancy == 0:
+                zero_occupancy.append(
+                    {
+                        "input_line": n,
+                        "segment": segment,
+                        "residue": residue,
+                        "atom": line[12:16].strip(),
+                    }
+                )
             # A completely removed chain between two chains with the same ID
             # must not cause them to be joined in the exported PDB.
             if previous is not None and previous[0] != segment and previous[1] == line[21]:
@@ -237,7 +248,10 @@ def _protein(path, target, excluded, excluded_keys=()):
             previous = (segment, line[21])
         lines.append(line.rstrip())
     target.write_text("\n".join([*lines, "END", ""]), encoding="utf-8")
+    if zero_occupancy:
+        warnings.warn(zero_occupancy_warning(len(zero_occupancy)), RuntimeWarning, stacklevel=2)
     return {
+        "zero_occupancy_atoms": zero_occupancy,
         "water_residues_removed": sorted(waters),
         "unsupported_heterogens": sorted(extras),
         "excluded_ligand_residues": list(excluded),

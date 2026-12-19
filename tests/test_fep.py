@@ -16,7 +16,9 @@ from rdkit.Chem import AllChem
 from fastmapper import cli, fep
 
 
-def _plan(folder, *, bridge=False, omitted=False, provisional=False, reference_id="ref"):
+def _plan(
+    folder, *, bridge=False, omitted=False, provisional=False, reference_id="ref", zero_zn=False
+):
     # The O/S linker substitution costs 14 heavy atoms. A capped core can bridge
     # the two groups while retaining a single pose for each original ligand.
     rows = [
@@ -37,12 +39,16 @@ def _plan(folder, *, bridge=False, omitted=False, provisional=False, reference_i
     (folder / "ligands.csv").write_text("\n".join(rows))
     xyz = ref.GetConformer().GetPositions()[: ref.GetNumHeavyAtoms()]
     x, y, z = xyz[np.argmax(xyz[:, 2])]
-    (folder / "protein.pdb").write_text(
+    protein = (
         f"ATOM      1  CA  ALA A   1    {x:8.3f}{y:8.3f}{z + 6:8.3f}  1.00  0.00           C  \n"
         f"ATOM      2  HA  ALA A   1    {x:8.3f}{y:8.3f}{z + 7:8.3f}  1.00  0.00           H  \n"
         "HETATM    3  O   HOH B   2       0.000   0.000   0.000  1.00  0.00           O  \n"
-        "HETATM    4 ZN    ZN B   3       0.000   0.000   0.000  0.00  0.00          Zn  \nEND\n"
     )
+    if zero_zn:
+        protein += (
+            "HETATM    4 ZN    ZN B   3       0.000   0.000   0.000  0.00  0.00          Zn  \n"
+        )
+    (folder / "protein.pdb").write_text(protein + "END\n")
     out = folder / "network"
     args = [
         "--csv",
@@ -110,12 +116,27 @@ class Adapter:
         pass
 
 
+def test_zero_occupancy_zinc_is_retained_and_blocks_both_engines(tmp_path):
+    with pytest.warns(RuntimeWarning, match="1 zero-occupancy"):
+        root = _plan(tmp_path, zero_zn=True)
+    assert "ZN" in (root / "common/protein.pdb").read_text()
+    protein = _json(root / "common/manifest.json")["protein"]
+    assert protein["unsupported_heterogens"] == ["ZN B   3"]
+    assert protein["zero_occupancy_atoms"] == [
+        {"input_line": 4, "segment": 2, "residue": "ZN B   3", "atom": "ZN"}
+    ]
+    for engine in ("openfe", "cufep"):
+        with pytest.raises(ValueError, match="Unsupported receptor heterogens.*ZN"):
+            fep.prepare(root, engine, adapter_class=Adapter)
+        assert not (root / engine).exists()
+
+
 def test_all_atom_sdf_manifest_and_both_json_partitions(original_plan):
     root = original_plan
     data, mols = fep.load_bundle(root)
     assert len(data["edges"]) == 2 and len(data["alternatives"]) == 1
     pdb = (root / "common/protein.pdb").read_text()
-    assert " HA " in pdb and "HOH" not in pdb and "ZN" not in pdb
+    assert " HA " in pdb and "HOH" not in pdb and not data["protein"]["zero_occupancy_atoms"]
     ref = Chem.SDMolSupplier(str(root.parent / "ref.sdf"), removeHs=False)[0]
 
     def xyz(mol):

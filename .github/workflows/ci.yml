@@ -36,3 +36,7 @@ jobs:
           ruff format --check src tests benchmarks scripts
       - name: Run CPU tests and report skipped device checks
         run: python -m pytest -q -rs
+      - name: Run CPU tests with nonlegacy RDKit stereo perception
+        env:
+          RDK_USE_LEGACY_STEREO_PERCEPTION: "0"
+        run: python -m pytest -q -rs

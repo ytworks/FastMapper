@@ -40,6 +40,32 @@ def test_export_does_not_join_segments_across_removed_chains(tmp_path):
     assert common.read_text() == _residue(1, 0) + "TER\n" + _residue(1, 8) + "END\n"
 
 
+def _with_zero_middle_residue():
+    middle = _residue(2, 3.83).replace("  1.00  ", "  0.00  ")
+    return _residue(1, 0) + middle + _residue(3, 7.66)
+
+
+def test_preserve_zero_occupancy_residue_and_h_after_altloc_selection(tmp_path):
+    source, common = tmp_path / "input.pdb", tmp_path / "protein.pdb"
+    protein = _with_zero_middle_residue()
+    h = "ATOM     12  HA  ALA A   3       1.000   2.000   3.000  0.00  0.00           H\n"
+    oxygen = "ATOM     13  O   ALA A   3       1.000   2.000   3.000  0.50  0.00           O\n"
+    alt_a = oxygen.replace(" O   ALA", " O  AALA").replace("  0.50", "  0.00")
+    alt_b = oxygen.replace(" O   ALA", " O  BALA")
+    source.write_text(protein + h + alt_a + alt_b)
+    with pytest.warns(RuntimeWarning, match="4 zero-occupancy"):
+        report = _protein(source, common, ())
+    assert common.read_text() == protein + h + oxygen + "END\n"
+    assert [a["atom"] for a in report["zero_occupancy_atoms"]] == ["N", "CA", "C", "HA"]
+
+
+def test_negative_occupancy_is_invalid(tmp_path):
+    source = tmp_path / "input.pdb"
+    source.write_text(_residue(1, 0).replace("  1.00  ", " -0.50  "))
+    with pytest.raises(ValueError, match="Invalid PDB atom at line 1"):
+        _protein(source, tmp_path / "protein.pdb", ())
+
+
 def test_invalid_coordinates_on_explicit_receptor_hydrogen(tmp_path):
     source = tmp_path / "input.pdb"
     source.write_text(
@@ -93,6 +119,13 @@ def test_native_sequence_and_geometry_audit(tmp_path):
     assert report["unmodeled_terminal_residues"] == 2
     assert report["seqres_checked"] == 1 and not report["warnings"]
     assert audit("SEQRES   1 A    2  GLY GLY\n" + adjacent)["warnings"]
+
+    for seq in ("", "SEQRES   1 A    3  ALA ALA ALA\n"):
+        with pytest.warns(RuntimeWarning, match="3 zero-occupancy"):
+            report = audit(seq + _with_zero_middle_residue())
+        assert report["seqres_checked"] == int(bool(seq))
+        assert any("3 zero-occupancy" in msg for msg in report["warnings"])
+        assert any("SEQRES" in msg for msg in report["warnings"]) == (not seq)
 
     with pytest.raises(ValueError, match="chain break.*C–N"):
         audit(_residue(1, 0) + _residue(2, 8))

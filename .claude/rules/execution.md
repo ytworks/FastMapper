@@ -32,7 +32,7 @@ means GPU execution remains unverified. For GPU changes, follow
 
 ```bash
 python -c 'from fastmapper.gpu import gpu_available; assert gpu_available()'
-python -m pytest -q -rs tests/test_gpu.py::test_gpu_real_device
+FASTMAPPER_TEST_GPU=1 python -m pytest -q -rs tests/test_gpu.py::test_gpu_real_device
 ```
 
 In the dedicated [OpenFE](../../docs/openfe.md) and [cuFEP](../../docs/cufep.md)

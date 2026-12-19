@@ -91,6 +91,27 @@ def test_original_pose_fixture_without_intermediate_metadata(tmp_path):
     assert result["under_2_angstrom"] == 0
 
 
+def test_mcs_counts_heavy_atoms_and_retains_imine_stereo(tmp_path, monkeypatch):
+    from fastmapper.mcs import Search
+
+    (tmp_path / "ligands.csv").write_text(
+        "ID,SMILES\na,[H]/N=C(/C)c1ccccc1\nb,[H]/N=C(\\C)c1ccccc1\n"
+    )
+    evaluate = Search.evaluate
+    sizes = []
+
+    def capture(self, pairs):
+        assert all(not mol.GetNumConformers() for mol in self.mols)
+        evaluate(self, [*pairs, (0, 0)])
+        sizes.append((self.results[0, 0].size, self.results[0, 1].size))
+
+    monkeypatch.setattr(Search, "evaluate", capture)
+    mcs(tmp_path, 1)
+    # The opposite isomer must lose at least one C=N endpoint. The carbon
+    # and its substituents still make a connected eight-heavy-atom fragment.
+    assert sizes == [(9, 8), (9, 8)]
+
+
 def test_mcs_timeout_scope(tmp_path, monkeypatch):
     from fastmapper.mcs import Result, Search
 

@@ -147,6 +147,13 @@ def optimize_terminals(a: Graph, b: Graph, options, xyz_a, xyz_b, max_distance):
     return tuple(best)
 
 
+def _find_mcs(mols, params):
+    # FindMCS releases the GIL and lazily initializes fused-ring data in each
+    # input. Overlapping series, pairs and pose anchors can share a molecule.
+    # Give each native call its own graph while preserving the atom indices.
+    return rdFMCS.FindMCS([Chem.Mol(mol) for mol in mols], params)
+
+
 def fmcs(mols: list[Chem.Mol], timeout: int, seed: str = ""):
     params = rdFMCS.MCSParameters()
     params.Timeout = timeout
@@ -160,7 +167,7 @@ def fmcs(mols: list[Chem.Mol], timeout: int, seed: str = ""):
     bonds = params.BondCompareParameters
     bonds.RingMatchesRingOnly = bonds.CompleteRingsOnly = True
     bonds.MatchFusedRings = bonds.MatchFusedRingsStrict = True
-    return rdFMCS.FindMCS(mols, params)
+    return _find_mcs(mols, params)
 
 
 class Graph:
@@ -364,7 +371,9 @@ def mappings(a: Graph, b: Graph, smarts: str) -> tuple[Mapping, ...]:
     return tuple(sorted(variants, key=lambda m: (variants[m], m)))
 
 
-def _strict_components(a: Graph, b: Graph, match: dict[int, int], *, check_stereo=True):
+def _strict_components(
+    a: Graph, b: Graph, match: dict[int, int], *, check_stereo=True, split_double=True
+):
     """Remove conflicts and any ring systems they open until the map is stable.
 
     This only shrinks an FMCS hit. It is a bounded recovery heuristic, not a
@@ -386,6 +395,16 @@ def _strict_components(a: Graph, b: Graph, match: dict[int, int], *, check_stere
                     bad.update((i, inv[n]))
         if not bad and check_stereo:
             bad = _stereo_conflicts(a, b, match)
+            # One conflicting E/Z bond can be cut from either end. Recheck
+            # both smaller maps, branching at most once per raw embedding.
+            if split_double and len(bad) == 2:
+                i, j = sorted(bad)
+                if (i, j) in a.double and (match[i], match[j]) in b.double:
+                    for drop in (i, j):
+                        trimmed = match.copy()
+                        del trimmed[drop]
+                        yield from _strict_components(a, b, trimmed, split_double=False)
+                    return
         if not bad:
             break
         for i in bad:
@@ -594,7 +613,7 @@ def placement_options(a: Graph, b: Graph, timeout: int) -> tuple[Mapping, ...]:
     for p in (params.AtomCompareParameters, params.BondCompareParameters):
         p.RingMatchesRingOnly = p.CompleteRingsOnly = True
     params.BondCompareParameters.MatchStereo = True
-    r = rdFMCS.FindMCS([a.mol, b.mol], params)
+    r = _find_mcs([a.mol, b.mol], params)
     if r.numAtoms < 3:
         return ()
     q = r.queryMol

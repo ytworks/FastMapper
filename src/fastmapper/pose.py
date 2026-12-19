@@ -31,12 +31,15 @@ class Pocket:
 def _pdb_residues(path):
     """Read first-model heavy atoms without inferring any receptor bonds."""
     residues = defaultdict(list)
-    for n, segment, record, line, xyz in pdb_records(path):
+    for n, segment, record, line, xyz, occupancy in pdb_records(path):
         residue = line[17:20].strip().upper()
         if xyz is None:
             continue
         name = line[12:16]
         symbol = line[76:78].strip().capitalize()
+        # In these mercury-containing PDB components HG is the metal atom.
+        if not symbol and record == "HETATM" and residue in {"MBO", "EMC"} and name.strip() == "HG":
+            symbol = "Hg"
         if not symbol:
             # Right-justified names such as " CA " denote carbon.
             letters = name.lstrip("0123456789 ").strip()
@@ -54,7 +57,7 @@ def _pdb_residues(path):
             z = _SYMBOLS[symbol]
         except KeyError as exc:
             raise ValueError(f"Invalid PDB atom at line {n} of {path}") from exc
-        residues[segment, record, line[17:27]].append((xyz, z))
+        residues[segment, record, line[17:27]].append((xyz, z, occupancy))
     return residues
 
 
@@ -65,15 +68,18 @@ def read_pocket(path: Path, reference: Chem.Mol) -> Pocket:
     ref_tree = cKDTree(ref_xyz)
     points, radii, excluded = [], [], []
     for (segment, record, residue), atoms in _pdb_residues(path).items():
-        xyz, elements = zip(*atoms)
         if record == "HETATM":
+            # Identify the whole ligand before filtering its atoms for scoring.
+            xyz, elements, _ = zip(*atoms)
             dist, idx = ref_tree.query(xyz)
             same = np.unique(idx[(dist < 0.5) & (ref_z[idx] == elements)])
             if len(same) >= 0.75 * max(len(ref_xyz), len(xyz)):
                 excluded.append((segment, residue.strip()))
                 continue
-        points.extend(xyz)
-        radii.extend(_TABLE.GetRvdw(z) for z in elements)
+        for point, z, occupancy in atoms:
+            if occupancy > 0:
+                points.append(point)
+                radii.append(_TABLE.GetRvdw(z))
     if not points:
         raise ValueError("PDB contains no usable receptor heavy atoms")
     tree = cKDTree(points)

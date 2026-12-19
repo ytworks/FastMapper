@@ -13,7 +13,10 @@ Production simulations and free-energy estimation belong to the downstream engin
 
 ## Current Status
 
-- Version 0.2.1. See [the CLI guide](README.md) for CPU RDKit, optional nvMolKit,
+- [Third review and reproducer](docs/plans/2026-12-20-review-inputs-mcs.md).
+  Each native FMCS call owns its molecules. Reference matching, stereo diagnostics,
+  zero-occupancy receptor export and GPU worker startup have regression tests.
+- Version 0.2.2. See [the CLI guide](README.md) for CPU RDKit, optional nvMolKit,
   intermediate selection, schema 2, engine preparation and output conventions.
 - [Reliability fixes](docs/plans/2026-12-19-preflight-reliability.md) include
   isolated GPU batches with CPU recovery, receptor sequence and backbone checks,
@@ -32,8 +35,9 @@ Production simulations and free-energy estimation belong to the downstream engin
   and cuFEP prepared 88 and 83 pairs, respectively. Their networks have 1/2/3
   and 1/2/16 components. Inspect each report for lost ring stereo, charge
   failures and native mapping rejections. AM1-BCC sometimes fails for HIF2α lig_336.
-- 178 CPU tests passed in each RDKit stereo mode. The engine environment passed
-  181 including both native tests and PDBFixer. The GPU device test passed on Linux.
+- 197 CPU tests passed in each RDKit stereo mode on macOS and Linux. The engine
+  environment passed 200 including both native tests and PDBFixer. The GPU
+  device test passed on Linux with CPU recovery on the known problem pair.
   See the [portable format](docs/format.md).
 - HIF2α remains split. Virtual molecules need protonation and pose review. No
   independent validation or ΔΔG measurements.
@@ -43,6 +47,22 @@ Production simulations and free-energy estimation belong to the downstream engin
   CPU recovery preserved all 88 pairs. Use CPU on this setup. The cause remains open.
 
 ## Change Log
+
+### 2026-12-20 — [progress] Isolate FMCS calls and address the third review
+
+- Implemented the [0.2.2 plan](docs/plans/2026-12-20-review-inputs-mcs.md).
+  The stress workload completed 80/80 processes on each host. Both ligand
+  budgets preserved the previous pair SDFs and maps. On the Blackwell device
+  the controls succeeded and the difficult pair used CPU after a 10 s timeout.
+  Full-series engine rechecks and repeated MCS comparisons are in progress.
+
+### 2026-12-20 — [design] Investigate the third review
+
+- Reproduced intermittent parallel FMCS crashes on macOS at c2f0ba6. Four
+  crash reports included RingInfo::initFusedRings. In three additional rounds
+  with four workers, the original failed in 1/48 processes and per-call copies
+  in 0/48. See `docs/plans/2026-12-20-review-inputs-mcs.md` for the workload,
+  input and GPU findings. No implementation change or Linux retest yet.
 
 ### 2026-12-19 — [progress] Test the GPU worker on Blackwell
 
@@ -73,38 +93,3 @@ Production simulations and free-energy estimation belong to the downstream engin
 
 - The [0.2.1 plan](docs/plans/2026-12-19-preflight-reliability.md) covers GPU
   recovery, chain breaks, provisional stereo, representative MD and publication.
-
-### 2026-12-19 — [progress] Audit the full engine runs
-
-- Both engines checked all selected edges. Prepared 342 complex or solvent systems
-  with finite energies at 684 endpoints and ran 40 short MD trajectories. See
-  `benchmarks/measurements/v02-engines.jsonl` and `benchmarks/README.md`.
-- Distinguished lost stereochemistry from other conversion errors. Device
-  validation for the revised NVIDIA code and production runs remain pending.
-
-### 2026-12-19 — [progress] Prepare all-atom networks and native engines
-
-- Fixed stereo, symmetry, pose and file handling issues from PR 1. Added schema 2,
-  fixed-budget intermediates and engine validation. See `benchmarks/README.md`.
-- OpenFE 1.13.0 and cuFEP built both legs and ran short CPU dynamics locally.
-  Full-series checks continue. The updated GPU path awaits device validation.
-
-### 2026-12-19 — [design] Plan all-atom preparation and engine checks
-
-- See [the approved plan](docs/plans/2026-12-19-all-atom-rbfe.md) for the PR review,
-  fixed-budget intermediate selection and OpenFE/cuFEP validation.
-
-### 2026-12-19 — [progress] Check pull requests and main on GitHub Actions
-
-- Added `.github/workflows/ci.yml` to run the progress guard, Ruff and CPU tests
-  on Ubuntu with Python 3.12. Real-device GPU validation remains separate.
-
-### 2026-12-19 — [design] Share instructions and checks across agents
-
-- Codex and Claude Code share `CLAUDE.md` to keep scientific constraints and
-  validation steps consistent. Added a progress check and `docs/plans/README.md`.
-
-### 2026-12-19 — [progress] Implement the initial preparation workflow
-
-- Added series-seeded search, selective retries, protein-frame pose transfer,
-  budgeted edge selection and per-pair output. Recorded CPU results in `benchmarks/README.md`.

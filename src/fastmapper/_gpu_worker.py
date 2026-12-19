@@ -2,11 +2,13 @@
 
 import socket
 import sys
+from importlib.util import find_spec
+from pathlib import Path
 
 import numpy as np
 from rdkit import Chem
 
-from .gpu import _receive, _send
+from .gpu import GpuDeviceUnavailable, _receive, _send
 
 _GPU_BATCH = 512
 
@@ -44,11 +46,16 @@ def _fragment(a, b, item):
 
 
 def _load_backend():
+    # Missing optional packages are expected in CPU environments. Import
+    # failures in an installed backend must still fail the device test.
+    for name in ("nvmolkit", "torch"):
+        if find_spec(name) is None:
+            raise GpuDeviceUnavailable(f"{name} is not installed")
     from nvmolkit.mcs import findMCS
     from torch import cuda
 
     if not cuda.is_available() or cuda.get_device_capability() < (7, 0):
-        raise RuntimeError("CUDA device with compute capability >= 7.0 required")
+        raise GpuDeviceUnavailable("CUDA device with compute capability >= 7.0 required")
     return findMCS
 
 
@@ -82,9 +89,14 @@ def _search_chunk(find_mcs, mols, pairs, timeout):
 
 def _serve(channel):
     mols = []
+    package = str(Path(__file__).resolve().parent)
     try:
-        find_mcs = _load_backend()
-        _send(channel, {"ready": True})
+        try:
+            find_mcs = _load_backend()
+        except GpuDeviceUnavailable as exc:
+            _send(channel, {"package": package, "unavailable": str(exc)})
+            return
+        _send(channel, {"package": package, "ready": True})
         while True:
             request = _receive(channel)
             mols.extend(Chem.Mol(bytes.fromhex(blob)) for blob in request["mols"])

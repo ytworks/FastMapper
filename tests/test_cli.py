@@ -9,6 +9,7 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 
 from fastmapper.cli import main
+from fastmapper.fep import load_bundle
 from fastmapper.inputs import read_series
 from fastmapper.mcs import Graph
 from fastmapper.planner import Settings, _geometry, _intact_rings
@@ -125,6 +126,36 @@ def test_partial_network(inputs, tmp_path):
     assert all(
         "ion" not in line for line in (tmp_path / "results/pairs.csv").read_text().splitlines()[1:]
     )
+
+
+def test_stereo_diagnostics_name_ligand_and_atom_or_bond(inputs, tmp_path, capsys):
+    with (tmp_path / "input.csv").open("a") as stream:
+        stream.write("amine,C[NH+](CC)CCc1ccccc1\namidine,NC(=N)c1ccccc1\n")
+    assert main(inputs) == 3
+    warnings = capsys.readouterr().err
+    report = json.loads((tmp_path / "results/report.json").read_text())
+    info = {x["id"]: x for x in report["ligands"]}
+    for name, site in [("amine", "atom N["), ("amidine", "bond ")]:
+        assert not info[name]["eligible"]
+        (detail,) = info[name]["undefined_stereo_sites"]
+        assert detail.startswith(site) and detail in warnings and name in warnings
+
+
+def test_reference_stereo_recovery_reports_bond(inputs, tmp_path, capsys):
+    ref = Chem.AddHs(Chem.MolFromSmiles("NC(=O)/C=C/c1ccccc1"))
+    assert AllChem.EmbedMolecule(ref, randomSeed=12) == 0
+    ref.GetConformer().SetPositions(ref.GetConformer().GetPositions() + [11, 23, -8])
+    Chem.RemoveStereochemistry(ref)
+    with Chem.SDWriter(str(tmp_path / "ref.sdf")) as writer:
+        writer.write(ref)
+    (tmp_path / "input.csv").write_text("R,NC(=O)C=Cc1ccccc1\nA,NC(=O)/C=C/c1ccc(F)cc1\n")
+    assert main(inputs) == 0
+    warnings = capsys.readouterr().err
+    report = json.loads((tmp_path / "results/report.json").read_text())
+    (site,) = report["ligands"][0]["stereo_from_3d"]
+    assert site == "bond C[3]=C[4]" and site in warnings and "3D" in warnings
+    data, _ = load_bundle(tmp_path / "results")
+    assert data["ligands"]["L00001"]["smiles"] == "NC(=O)/C=C/c1ccccc1"
 
 
 def test_no_header_and_reference_id(inputs):

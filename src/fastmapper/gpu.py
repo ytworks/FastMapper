@@ -10,6 +10,7 @@ import subprocess
 import sys
 import warnings
 from contextlib import closing, suppress
+from pathlib import Path
 from time import monotonic, sleep
 
 from rdkit import Chem
@@ -17,6 +18,10 @@ from rdkit import Chem
 _HOST_BATCH = 4096
 _STARTUP_TIMEOUT = 60
 _MAX_FRAME = 64 * 1024 * 1024
+
+
+class GpuDeviceUnavailable(RuntimeError):
+    """The worker ran but found no supported device or optional installation."""
 
 
 class Candidates(dict):
@@ -83,16 +88,28 @@ class GpuSession:
     def _start(self):
         deadline = monotonic() + _STARTUP_TIMEOUT
         try:
+            # pytest and editable checkouts can select a different package from
+            # the one installed in site-packages. Keep cwd out of the lookup.
+            package = Path(__file__).resolve().parent
+            env = os.environ.copy()
+            previous = env.get("PYTHONPATH")
+            env["PYTHONPATH"] = str(package.parent) + (os.pathsep + previous if previous else "")
             self._channel, child = socket.socketpair()
             with child:
                 fd = child.fileno()
                 self._process = subprocess.Popen(
-                    [sys.executable, "-m", "fastmapper._gpu_worker", str(fd)],
+                    [sys.executable, "-P", "-m", "fastmapper._gpu_worker", str(fd)],
+                    env=env,
                     pass_fds=(fd,),
                     stdin=subprocess.DEVNULL,
                     start_new_session=True,
                 )
-            if _receive(self._channel, deadline) != {"ready": True}:
+            response = _receive(self._channel, deadline)
+            if response.get("package") != str(package):
+                raise ValueError("FastMapper worker package mismatch")
+            if "unavailable" in response:
+                raise GpuDeviceUnavailable(response["unavailable"])
+            if response.get("ready") is not True:
                 raise ValueError("Invalid GPU startup response")
         except BaseException as exc:
             self.close(force=True)
@@ -104,7 +121,8 @@ class GpuSession:
                 reason = "worker exited before initialization"
             else:
                 reason = str(exc)
-            raise RuntimeError(f"GPU MCS unavailable: {reason}. See docs/gpu.md") from exc
+            error = GpuDeviceUnavailable if isinstance(exc, GpuDeviceUnavailable) else RuntimeError
+            raise error(f"GPU MCS unavailable: {reason}. See docs/gpu.md") from exc
 
     def close(self, *, force=False):
         """Close idle workers normally, but never wait indefinitely for CUDA."""

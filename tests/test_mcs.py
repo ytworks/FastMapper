@@ -73,6 +73,29 @@ def test_fused_ring_anchor_is_only_for_placement(executor):
     assert not search.results[0, 1].options
 
 
+def test_native_search_owns_each_input_across_overlapping_groups_pairs_and_anchors(
+    monkeypatch, executor
+):
+    mols = molecules("Cc1nc2ccccc2[nH]1", "Oc1nc2ccccc2[nH]1", "Nc1nc2ccccc2[nH]1", "CCO")
+    native = mcs.rdFMCS.FindMCS
+    inputs = []
+
+    def observe(table, params):
+        # Keep the objects alive so repeated allocations cannot reuse their ids.
+        inputs.extend(table)
+        return native(table, params)
+
+    monkeypatch.setattr(mcs.rdFMCS, "FindMCS", observe)
+    search = mcs.Search(mols, 1, executor)
+    assert len(inputs) == 4 + 3  # charge class and its fused-ring scaffold subset
+    search.evaluate([(0, 1), (0, 2)])
+    assert len(inputs) >= 7 + 4
+    n = len(inputs)
+    assert mcs.placement_options(search.graphs[0], search.graphs[1], 1)
+    assert len(inputs) == n + 2
+    assert len(set(map(id, mols + inputs))) == len(mols) + len(inputs)
+
+
 def test_series_reuse_and_incremental_cache(monkeypatch, executor):
     mols = molecules("Cc1ccccc1", "Oc1ccccc1", "Nc1ccccc1", "[NH3+]c1ccccc1")
     search = mcs.Search(mols, 1, executor)
@@ -222,7 +245,7 @@ def test_creation_of_stereocenter_or_stereobond(executor, first, second, size):
     "first,second,size",
     [
         ("C[C@H](O)CCc1ccc(C(N)=O)cc1", "C[C@@H](O)CCc1ccc(C(N)=O)cc1", 11),
-        ("C/C=C/c1ccc(C(N)=O)cc1", r"C/C=C\c1ccc(C(N)=O)cc1", 9),
+        ("C/C=C/c1ccc(C(N)=O)cc1", r"C/C=C\c1ccc(C(N)=O)cc1", 10),
         ("O=C(NCc1ccccc1)c1ccccc1OC", "O=C(NCc1ccccc1)c1ccccc1O[13CH3]", 17),
         ("O=C(NCc1ccccc1)c1ccccc1", "O=C(NCc1ccccc1)c1ccc2ccccc2c1", 10),
     ],
@@ -234,6 +257,19 @@ def test_recover_strict_component_after_rejected_raw_match(executor, first, seco
         assert result.retried
         assert result.size == size
         assert all(len(option) == size for option in result.options)
+
+
+def test_alkene_recovery_never_retains_both_conflicting_endpoints(executor):
+    search = mcs.Search(molecules("CCC/C=C/CCC", r"CCC/C=C\CCC"), 1, executor)
+    search.evaluate([(0, 1), (1, 0)])
+    for result in search.results.values():
+        assert result.size == 4
+        assert {frozenset(dict(m)) for m in result.options} == {
+            frozenset(range(4)),
+            frozenset(range(4, 8)),
+        }
+        for mapping in result.options:
+            assert not mcs._stereo_conflicts(*search.graphs, dict(mapping))
 
 
 def test_equivalent_terminal_permutations_do_not_hide_ring_flip():

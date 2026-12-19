@@ -7,10 +7,11 @@ WATER = {"HOH", "WAT", "DOD", "H2O", "TIP", "TP3", "SOL", "SPC", "T3P", "T4P", "
 
 
 def pdb_records(path):
-    """Yield (line number, segment number, record type, line, xyz) in input order.
+    """Yield (line number, segment, type, line, xyz, occupancy) in input order.
 
     Fixed-width PDB fields are ASCII. Free-text annotations can have another
-    encoding. Keep one alternate location per atom, including supplied H.
+    encoding. Keep one alternate location per atom, including supplied H and
+    atoms modeled at zero occupancy. Only pose scoring skips the latter.
     """
     records = {}
     segment, chain = 0, None
@@ -36,18 +37,16 @@ def pdb_records(path):
                 segment += 1
             try:
                 occ = float(line[54:60].strip() or "1")
-                if len(line.rstrip()) < 54 or not isfinite(occ):
+                if len(line.rstrip()) < 54 or not isfinite(occ) or occ < 0:
                     raise ValueError
             except ValueError as exc:
                 raise ValueError(f"Invalid PDB atom at line {n} of {path}") from exc
-            if occ <= 0:
-                continue
             key = segment, record, line[12:16], line[17:27]
             priority = (occ, line[16] == " ", line[16] == "A")
             if key not in records or priority > records[key][0]:
                 line = line[:16] + " " + line[17:]
                 records[key] = (priority, (n, segment, record, line))
-    for _, item in records.values():
+    for priority, item in records.values():
         n, _, record, line = item
         xyz = None
         if record in {"ATOM", "HETATM"} and line[17:20].strip().upper() not in WATER:
@@ -57,7 +56,16 @@ def pdb_records(path):
                     raise ValueError
             except ValueError as exc:
                 raise ValueError(f"Invalid PDB atom at line {n} of {path}") from exc
-        yield (*item, xyz)
+        yield (*item, xyz, priority[0] if priority else None)
+
+
+def zero_occupancy_warning(count):
+    noun = "atom" if count == 1 else "atoms"
+    return (
+        f"Retained {count} zero-occupancy receptor {noun} excluded from pose scoring. "
+        "Review the coordinates in common/protein.pdb and the list in common/manifest.json "
+        "before simulation."
+    )
 
 
 def _check_backbone(chain, positions):
@@ -115,9 +123,13 @@ def check_receptor(path: Path) -> dict:
                 "Backbone geometry alone cannot exclude missing residues."
             )
         _check_backbone(chain, positions)
+    seqres_checked = len(chains) - len(warnings)
+    zero_count = sum(occ == 0 for *_, occ in pdb_records(path))
+    if zero_count:
+        warnings.append(zero_occupancy_warning(zero_count))
     return {
         "chains": len(chains),
-        "seqres_checked": len(chains) - len(warnings),
+        "seqres_checked": seqres_checked,
         "unmodeled_terminal_residues": sum(terminal.values()),
         "warnings": warnings,
     }

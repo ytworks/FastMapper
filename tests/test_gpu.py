@@ -5,8 +5,6 @@ import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
-from importlib.util import find_spec
-from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
 
@@ -25,8 +23,10 @@ from fastmapper.planner import Settings
 def fake_device(tmp_path, monkeypatch):
     """Exercise the normal worker entry point in a fresh interpreter without CUDA."""
     (tmp_path / "torch.py").write_text(
+        "import os\n"
         "from types import SimpleNamespace\n"
-        "cuda = SimpleNamespace(is_available=lambda: True, get_device_capability=lambda: (8, 0))\n"
+        "cuda = SimpleNamespace(is_available=lambda: os.environ['FAKE_DEVICE'] != 'no_device',\n"
+        "                       get_device_capability=lambda: (8, 0))\n"
     )
     package = tmp_path / "nvmolkit"
     package.mkdir()
@@ -76,10 +76,34 @@ def findMCS(mols, *, pairs, **kwargs):
     log = tmp_path / "calls.jsonl"
     monkeypatch.setenv("FAKE_DEVICE", "ok")
     monkeypatch.setenv("FAKE_LOG", str(log))
-    monkeypatch.setenv(
-        "PYTHONPATH", os.pathsep.join([str(tmp_path), str(Path(gpu.__file__).parents[1])])
-    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     return log
+
+
+def test_gpu_worker_prefers_parent_checkout(fake_device, monkeypatch):
+    # A stale installation, or a package in cwd, can lack the worker entirely.
+    other = fake_device.parent / "fastmapper"
+    other.mkdir()
+    (other / "__init__.py").touch()
+    monkeypatch.chdir(fake_device.parent)
+    assert gpu.gpu_available()
+    assert os.environ["PYTHONPATH"] == str(fake_device.parent)
+
+
+def test_gpu_worker_rejects_foreign_checkout(fake_device, monkeypatch):
+    monkeypatch.setattr(gpu, "_receive", lambda *_: {"ready": True, "package": "other"})
+    with pytest.raises(RuntimeError, match="package mismatch"):
+        gpu.gpu_search([Chem.MolFromSmiles("C")], [(0, 0)], timeout=1)
+
+
+def test_gpu_device_absence_is_distinct_from_startup_error(fake_device, monkeypatch):
+    monkeypatch.setenv("FAKE_DEVICE", "no_device")
+    with pytest.raises(gpu.GpuDeviceUnavailable, match="CUDA device"):
+        gpu.gpu_search([Chem.MolFromSmiles("C")], [(0, 0)], timeout=1)
+    monkeypatch.setenv("FAKE_DEVICE", "unavailable")
+    with pytest.raises(RuntimeError, match="missing library") as error:
+        gpu.gpu_search([Chem.MolFromSmiles("C")], [(0, 0)], timeout=1)
+    assert not isinstance(error.value, gpu.GpuDeviceUnavailable)
 
 
 def test_gpu_session_reuses_worker_and_appends_molecules(fake_device):
@@ -330,10 +354,13 @@ def test_gpu_invalid_rows_do_not_enter_rdkit(monkeypatch):
 
 
 def test_gpu_real_device():
-    if find_spec("nvmolkit") is None or not gpu.gpu_available():
-        pytest.skip("requires nvMolKit and an NVIDIA CUDA GPU")
     mols = [Chem.MolFromSmiles(s) for s in ["Cc1ccccc1", "Oc1ccccc1", "Cc1ccc(F)cc1"]]
-    candidates = gpu.gpu_search(mols, [(1, 0), (2, 0)], timeout=5)
+    try:
+        candidates = gpu.gpu_search(mols, [(1, 0), (2, 0)], timeout=5)
+    except gpu.GpuDeviceUnavailable as exc:
+        if os.environ.get("FASTMAPPER_TEST_GPU") == "1":
+            raise
+        pytest.skip(str(exc))
     assert set(candidates) == {(1, 0), (2, 0)}
     ring = Chem.MolFromSmarts(candidates[1, 0])
     assert (ring.GetNumAtoms(), ring.GetNumBonds()) == (6, 6)
@@ -342,3 +369,19 @@ def test_gpu_real_device():
         query = Chem.MolFromSmarts(smarts)
         assert mols[i].HasSubstructMatch(query)
         assert mols[j].HasSubstructMatch(query)
+
+    # This pair stalled in nvMolKit 0.8.0 on Blackwell. A native success or
+    # recorded CPU recovery must both preserve the validated correspondence.
+    review = [Chem.MolFromSmiles(s) for s in ["CC(=O)N1CCC(OC)CC1C", "CCC1CCN(C(C)=O)CC1OC"]]
+    with (
+        ThreadPoolExecutor(1) as pool,
+        closing(Search(review, 1, pool, backend="gpu", gpu_batch_timeout=10)) as search,
+    ):
+        cpu = Search(review, 1, pool)
+        cpu.evaluate([(0, 1)])
+        search.evaluate([(0, 1)])
+        assert search.results[0, 1].options == cpu.results[0, 1].options
+        assert search.results[0, 1].size == 9
+        assert search.stats["gpu_checked"] + search.stats["gpu_fallback_pairs"] == 1
+        if search.gpu.failure:
+            assert search.stats[search.gpu.event] == search.stats["gpu_fallback_pairs"] == 1

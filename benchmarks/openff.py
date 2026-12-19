@@ -133,10 +133,17 @@ def score(folder: Path) -> dict:
 
 
 def mcs(folder: Path, repeats: int) -> dict:
+    from fastmapper.atoms import heavy_view
     from fastmapper.mcs import Search
 
+    # Use the same heavy graph and companion full ligand as the planner.
+    # Do not import any pose coordinates, even for the reference.
+    params = Chem.SmilesParserParams()
+    params.removeHs = False
     with (folder / "ligands.csv").open(encoding="utf-8", newline="") as stream:
-        mols = [Chem.MolFromSmiles(row["SMILES"]) for row in csv.DictReader(stream)]
+        mols = [
+            heavy_view(Chem.MolFromSmiles(row["SMILES"], params)) for row in csv.DictReader(stream)
+        ]
     pairs = list(combinations(range(len(mols)), 2))
     runs = []
     with ThreadPoolExecutor(max_workers=1) as pool:

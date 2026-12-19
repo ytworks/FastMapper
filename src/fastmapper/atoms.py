@@ -42,6 +42,24 @@ def identity(mol):
     return Chem.MolToSmiles(Chem.RemoveHs(full_molecule(mol)))
 
 
+def matches_declaration(actual, declared):
+    """Check full graphs, allowing only stereo left open by the declaration."""
+    if actual.GetNumAtoms() != declared.GetNumAtoms():
+        return False
+
+    def topology(mol):
+        # A substructure query alone can match an unlabeled atom to an isotope.
+        graph = Chem.Mol(mol)
+        Chem.RemoveStereochemistry(graph)
+        return Chem.MolToSmiles(graph)
+
+    # Avoid enumerating permutations of equivalent H on a stereo mismatch.
+    # Keep isotope labels and H defining double-bond geometry on these copies.
+    return topology(actual) == topology(declared) and Chem.RemoveHs(actual).HasSubstructMatch(
+        Chem.RemoveHs(declared), useChirality=True
+    )
+
+
 def _hydrogens(mol, idx):
     groups = {}
     for a in mol.GetAtomWithIdx(idx).GetNeighbors():

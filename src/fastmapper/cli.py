@@ -91,6 +91,19 @@ def main(argv=None):
         cfg = Settings(**args)
         check_destination(out)
         series = read_series(path, ref, ref_id)
+        for i, notes in series.stereo_notes.items():
+            if sites := notes.get("stereo_from_3d"):
+                print(
+                    f"{series.ids[i]}: inferred stereo from 3D at {', '.join(sites)}. "
+                    "Verify the reference SDF marked as either.",
+                    file=sys.stderr,
+                )
+            if sites := notes.get("undefined_stereo_sites"):
+                print(
+                    f"{series.ids[i]}: undefined stereo at {', '.join(sites)}. "
+                    "Check the input before FEP.",
+                    file=sys.stderr,
+                )
         pocket = read_pocket(pdb, series.mols[series.ref])
         result = plan(series, pocket, cfg)
         export(out, result.series, pocket, cfg, result, receptor=pdb)

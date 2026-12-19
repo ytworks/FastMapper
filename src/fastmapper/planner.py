@@ -203,6 +203,8 @@ def _place(
     _orient(poses, metrics, alternatives, search, initial, cfg)
     for i in series.undefined:
         metrics[i]["undefined_stereo"] = True
+    for i, notes in series.stereo_notes.items():
+        metrics[i].update(notes)
     return poses, metrics
 
 
@@ -657,6 +659,7 @@ def _augment(series, pocket, search, cfg, poses, metrics, candidates, quality, s
         series.ref,
         series.aliases,
         series.undefined,
+        series.stereo_notes,
     )
     return (
         expanded,

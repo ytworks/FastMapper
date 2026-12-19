@@ -16,7 +16,7 @@ import networkx as nx
 import numpy as np
 from rdkit import Chem
 
-from .atoms import heavy_view, identity, indexed_identity
+from .atoms import heavy_view, identity, indexed_identity, matches_declaration
 from .mcs import Graph, _strict_components
 from .output import _json, check_destination
 from .publication import digest, engine_lock, recover_charges, share_charges
@@ -66,17 +66,7 @@ def _matches_ligand(mol, info):
     params = Chem.SmilesParserParams()
     params.removeHs = False
     declared = Chem.MolFromSmiles(info["smiles"], params)
-    if declared is None:
-        return False
-    declared = Chem.AddHs(declared)
-    if not mol.HasSubstructMatch(declared, useChirality=True):
-        return False
-    # An unspecified isotope in a substructure query can match a labeled
-    # atom. Compare the entire graph with only stereo removed, including H.
-    actual = Chem.Mol(mol)
-    for graph in (actual, declared):
-        Chem.RemoveStereochemistry(graph)
-    return Chem.MolToSmiles(actual) == Chem.MolToSmiles(declared)
+    return declared is not None and matches_declaration(mol, Chem.AddHs(declared))
 
 
 def load_bundle(root):

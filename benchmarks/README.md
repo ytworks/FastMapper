@@ -25,6 +25,21 @@ python benchmarks/openff.py mcs "$root" --repeats 3
 
 `score` は標的ごとの `rmsd.csv` に個別値を保存します。分断が起きても終了コード3の場合は既存のポーズを採点できます。
 
+## 並列 FMCS の負荷試験
+
+通常の CI では分子が探索ごとに独立していることを検査します。
+ネイティブコードの異常終了を調べるときは、空いているマシンで次を実行します。
+16 プロセスが各 4 ワーカーを使うため、共有マシンでは負荷に注意してください。
+
+```bash
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+seq 16 | xargs -P 16 -n 1 sh -c 'python benchmarks/stress_fmcs.py --workers 4'
+```
+
+各プロセスでベンゾイミダゾール誘導体 13 件を使い、同じ分子が複数の系列に属する
+初期骨格探索を 150 回行います。`--workers 1` と `--workers 2` でも比較できます。
+分子の構成と修正前の結果は[再現記録](../docs/plans/2026-12-20-review-inputs-mcs.md)を参照してください。
+
 ## 0.2.1 の再検証
 
 同じ 79 分子・参照 3 件を用い、[レビュー修正](../docs/plans/2026-12-19-preflight-reliability.md)の
