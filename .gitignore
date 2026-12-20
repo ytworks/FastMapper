@@ -1,0 +1,14 @@
+.venv/
+.uv-cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/
+*.egg-info/
+*.sqlite*
+results/
+.DS_Store
+.venv-gpu/
+.claude/settings.local.json
+CLAUDE.local.md
