@@ -1,5 +1,7 @@
 # OpenFE で RBFE の両脚を準備する
 
+*This guide is available in Japanese only. The [English README](../README.md) gives an overview.*
+
 FastMapper が選んだ各ペアについて、同じ A → B の向きで溶媒中とタンパク質複合体中の
 2 つの [Transformation](https://docs.openfree.energy/en/stable/reference/api/generated/openfe.Transformation.html)
 を作ります。OpenFE のネットワークプランナーを呼ぶと別の原子対応が選ばれ得るため、
@@ -29,7 +31,7 @@ FASTMAPPER_TEST_OPENFE=1 python -m pytest -q tests/test_openfe_adapter.py::test_
 
 ## 事前検査
 
-[FastMapper の出力](../README.md)が `results/run01` の場合は次のように実行します。
+[FastMapper の出力](../README.ja.md)が `results/run01` の場合は次のように実行します。
 
 ```bash
 fastmapper-fep prepare --input results/run01 --engine openfe \

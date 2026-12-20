@@ -1,5 +1,7 @@
 # NVIDIA GPU で候補ペアの MCS を探索する
 
+*This guide is available in Japanese only. The [English README](../README.md) gives an overview.*
+
 > **RTX PRO 6000 Blackwell と nvMolKit 0.8.0 では、当面 `--backend cpu` を推奨します。**
 > 空き GPU 1 枚で小分子 2 ペアは通過しましたが、OpenFF 3 標的では GPU バッチが
 > 3 回ずつすべて時間切れになりました。処理が完了しても、GPU の採用数を
@@ -24,7 +26,7 @@ FASTMAPPER_TEST_GPU=1 python -m pytest -q -rs tests/test_gpu.py::test_gpu_real_d
 
 実機テストはまず小分子 2 ペアで GPU の探索結果を検査します。次に、過去に停止した 1 ペアをバッチ上限 10 秒で探索し、GPU が完了した場合も CPU で復旧した場合も、最終的な原子対応の候補が CPU 版と一致することを確認します。
 
-動作確認後、[実行例](../README.md)のバックエンドに `--backend gpu` を指定します。小さな系列では CUDA の初期化やデータ転送が支配的になる場合があります。速度比較には同じ RDKit、入力、乱数シード、CPU 並列度を使い、初回起動と繰り返し実行を分けて測定してください。
+動作確認後、[実行例](../README.ja.md)のバックエンドに `--backend gpu` を指定します。小さな系列では CUDA の初期化やデータ転送が支配的になる場合があります。速度比較には同じ RDKit、入力、乱数シード、CPU 並列度を使い、初回起動と繰り返し実行を分けて測定してください。
 
 ## 時間制限と障害時の動作
 
