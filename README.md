@@ -80,6 +80,36 @@ The optional parts are installed separately, and each engine needs its own envir
 | OpenFE | OpenFE 1.13.0 exactly, OpenMM, PDBFixer, AmberTools | [docs/openfe.md](docs/openfe.md) |
 | cuFEP | The cuFEP RBFE environment with OpenMM, OpenFF Toolkit, PDBFixer, AmberTools, Kartograf and LOMAP | [docs/cufep.md](docs/cufep.md) |
 
+### Docker
+
+The [Dockerfile](docker/Dockerfile) of the official images is in this repository. Build an image from the repository root. No pre-built image is published.
+
+```bash
+docker build -f docker/Dockerfile -t fastmapper:cpu .
+docker build -f docker/Dockerfile --target openfe -t fastmapper:openfe .
+docker build -f docker/Dockerfile --target cufep -t fastmapper:cufep .
+```
+
+| Image | Contents |
+|---|---|
+| `fastmapper:cpu` | FastMapper for pose generation and planning on CPU. About 0.6 GB |
+| `fastmapper:openfe` | FastMapper in the OpenFE 1.13.0 environment, for preparation and production with OpenFE. About 7.6 GB |
+| `fastmapper:cufep` | FastMapper on top of the [cuFEP image](https://github.com/ytworks/cuFEP#installation). Build that image first as `cufep:latest`, or name another one with `--build-arg CUFEP_IMAGE=`. The build stops if that image lacks the packages for relative binding free energies |
+
+The packages of each image are fixed by a lock with checksums. The GPU search with nvMolKit is not in the images. The images were built and tested on linux/amd64 only.
+
+The images have no entry point, so the commands of this README run unchanged behind `docker run`. The function below mounts the current folder at `/work` and runs as the calling user, so the results belong to you.
+
+```bash
+fm() { docker run --rm --init -u "$(id -u):$(id -g)" -v "$PWD":/work fastmapper:cpu "$@"; }
+fm fastmapper --csv ligands.csv --reference reference.sdf --pdb protein.pdb \
+  --out results/run01 --backend cpu --workers 4
+```
+
+- Keep the inputs in the mounted folder and give `--out` as a new folder below it. The output cannot be the mounted folder itself.
+- The exit codes 0, 3 and 2 are returned unchanged. Docker reports its own failures with 125 to 127.
+- For engine preparation, use `fastmapper:openfe` with `--engine openfe` and `fastmapper:cufep` with `--engine cufep`. The guides for [OpenFE](docs/openfe.md) and [cuFEP](docs/cufep.md) give the commands.
+
 ## Quick start
 
 Run FastMapper on your own inputs like this. The output directory must be new or empty.

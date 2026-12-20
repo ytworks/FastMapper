@@ -80,6 +80,36 @@ uv pip install -e '.[dev]'
 | OpenFE | OpenFE 1.13.0（この版のみ）、OpenMM、PDBFixer、AmberTools | [docs/openfe.md](docs/openfe.md) |
 | cuFEP | cuFEP の RBFE 環境と OpenMM、OpenFF Toolkit、PDBFixer、AmberTools、Kartograf、LOMAP | [docs/cufep.md](docs/cufep.md) |
 
+### Docker
+
+公式イメージの [Dockerfile](docker/Dockerfile) をこのリポジトリに置いています。リポジトリ直下でビルドします。ビルド済みのイメージは公開していません。
+
+```bash
+docker build -f docker/Dockerfile -t fastmapper:cpu .
+docker build -f docker/Dockerfile --target openfe -t fastmapper:openfe .
+docker build -f docker/Dockerfile --target cufep -t fastmapper:cufep .
+```
+
+| イメージ | 内容 |
+|---|---|
+| `fastmapper:cpu` | CPU でのポーズ生成と計画に使う FastMapper。約 0.6 GB |
+| `fastmapper:openfe` | OpenFE 1.13.0 の環境に入れた FastMapper。OpenFE の準備と本計算に使います。約 7.6 GB |
+| `fastmapper:cufep` | [cuFEP のイメージ](https://github.com/ytworks/cuFEP#installation)に FastMapper を重ねたもの。先に cuFEP のイメージを `cufep:latest` としてビルドするか、`--build-arg CUFEP_IMAGE=` で別の名前を指定します。相対結合自由エネルギー用のパッケージがないイメージではビルドが停止します |
+
+各イメージのパッケージは、チェックサム付きのロックで固定しています。nvMolKit による GPU 探索は含みません。ビルドと動作確認は linux/amd64 だけで行いました。
+
+イメージにエントリーポイントはありません。この README のコマンドを `docker run` の後ろにそのまま書けます。次の関数は現在のフォルダを `/work` にマウントし、呼び出したユーザーで実行します。結果はそのユーザーの所有になります。
+
+```bash
+fm() { docker run --rm --init -u "$(id -u):$(id -g)" -v "$PWD":/work fastmapper:cpu "$@"; }
+fm fastmapper --csv ligands.csv --reference reference.sdf --pdb protein.pdb \
+  --out results/run01 --backend cpu --workers 4
+```
+
+- 入力はマウントしたフォルダの中に置き、`--out` にはその下の新しいフォルダを指定します。マウントしたフォルダ自体は出力先にできません。
+- 終了コード 0、3、2 はそのまま返ります。Docker 自体の失敗は 125 から 127 です。
+- エンジンの準備では、`--engine openfe` に `fastmapper:openfe`、`--engine cufep` に `fastmapper:cufep` を使います。コマンドは [OpenFE](docs/openfe.md) と [cuFEP](docs/cufep.md) のガイドにあります。
+
 ## クイックスタート
 
 手元の入力では次のように実行します。出力先は新規または空のディレクトリにします。

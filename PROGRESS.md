@@ -49,6 +49,15 @@ Production simulations and free-energy estimation belong to the downstream engin
 
 ## Change Log
 
+### 2026-12-20 — [design] Plan the official Docker images
+
+- The [image plan](docs/plans/2026-12-20-docker-images.md) puts three targets in
+  `docker/Dockerfile`: `cpu`, `openfe` and `cufep`, the last on top of a locally
+  built cuFEP image. Packages come from locks with checksums. No image is
+  published and the nvMolKit search is left out, because no GPU candidate was
+  adopted on the Blackwell device. The images have no entry point, so that the
+  documented commands and their exit codes are the same in a container.
+
 ### 2026-12-20 — [progress] Verify 0.2.2 with both engines
 
 - Checked 346 systems, 692 endpoints and 40 short CPU MD trajectories. Relative

@@ -44,6 +44,16 @@ FASTMAPPER_TEST_OPENFE=1 python -m pytest -q tests/test_openfe_adapter.py::test_
 FASTMAPPER_TEST_CUFEP=1 python -m pytest -q tests/test_cufep_adapter.py::test_native_cufep_both_legs
 ```
 
+For a change to [the images](../../docker/Dockerfile) or their locks, build the default
+image and check it at its boundary. CI does the same. The engine images are built and
+checked locally. Run each native test above inside its image, with `tests/` mounted alone
+so that the installed package is the one under test.
+
+```bash
+docker build -f docker/Dockerfile -t fastmapper:cpu .
+FASTMAPPER_TEST_DOCKER=fastmapper:cpu python -m pytest -q -rs tests/test_docker.py
+```
+
 Use `fastmapper-fep prepare` for full plan checks. Read each engine report
 before drawing conclusions about coverage. Leave production launchers idle
 unless the user requested a full simulation.

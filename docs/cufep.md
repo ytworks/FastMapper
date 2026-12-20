@@ -27,6 +27,29 @@ fastmapper-fep prepare --input results/run01 --engine cufep \
 複合体脚を構築して短い MD を実行します。テストには pytest も必要です。通常の CPU
 テストでは cuFEP を模擬するため、この実機テストは明示指定時だけ動きます。
 
+### Docker を使う場合
+
+[公式イメージ](../docker/Dockerfile)の `cufep` は、手元でビルドした
+[cuFEP のイメージ](https://github.com/ytworks/cuFEP#installation)に FastMapper を重ねます。
+cuFEP 側のパッケージは変更しません。cuFEP のイメージ名が `cufep:latest` 以外のときは
+`--build-arg CUFEP_IMAGE=` で指定します。Kartograf や `cufep.rbfe` を含まない古い
+イメージではビルドが停止します。リポジトリ直下で実行してください。
+
+```bash
+docker build -f docker/Dockerfile --target cufep -t fastmapper:cufep .
+docker run --rm --init -u "$(id -u):$(id -g)" -v "$PWD/tests":/work/tests:ro \
+    -e FASTMAPPER_TEST_CUFEP=1 fastmapper:cufep \
+    python -m pytest -q tests/test_cufep_adapter.py::test_native_cufep_both_legs
+cu() { docker run --rm --init -u "$(id -u):$(id -g)" -v "$PWD":/work \
+    -e RDK_USE_LEGACY_STEREO_PERCEPTION=1 fastmapper:cufep "$@"; }
+cu fastmapper-fep prepare --input results/run01 --engine cufep \
+    --preflight all --smoke-test representative
+```
+
+このイメージでは cuFEP のエントリーポイントを外しています。cuFEP のコマンドは
+`cu cufep check-env` のように名前を付けて呼びます。本計算を行うときは、cuFEP の手順と同じく
+`docker run` に `--gpus all --shm-size=16g` を加えます。
+
 本計算用の設定は既定で CUDA を使用します。CPU だけで本計算も行う場合は準備時に
 `--platform cpu` を指定します。その場合は OpenMM の CPU を使用します。cuPotential
 で準備した場合、実行先にも同じプラグインが必要です。準備後にバックエンドを
