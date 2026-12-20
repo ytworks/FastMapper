@@ -1,0 +1,26 @@
+# The OpenFE environment of the official image: what it needs, by name.
+# docker/Dockerfile installs docker/conda-linux-64-openfe.lock, the packages this file was
+# resolved to, so a rebuild changes none of them. tests/test_docker.py holds the two to
+# each other. A change here needs the lock made again (see the head of the lock).
+#
+# OpenFE must be 1.13.0, the version src/fastmapper/engines/openfe.py checks for.
+# RDKit 2025.09.6, OpenFF Toolkit 0.19.1, OpenMM 8.4 and AmberTools 24.8 are the
+# combination of the engine checks in benchmarks/README.md.
+# cuda-version is the CUDA runtime of OpenMM for production. Preparation runs on CPU.
+name: fastmapper-openfe
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - openfe=1.13.0
+  - openmm=8.4.*
+  - pdbfixer=1.12
+  - ambertools=24.8
+  - rdkit=2025.09.6
+  - openff-toolkit=0.19.1
+  - cuda-version=12.9
+  - numpy
+  - scipy
+  - networkx
+  - pip
+  - pytest

@@ -80,6 +80,48 @@ uv pip install -e '.[dev]'
 | OpenFE | OpenFE 1.13.0（この版のみ）、OpenMM、PDBFixer、AmberTools | [docs/openfe.md](docs/openfe.md) |
 | cuFEP | cuFEP の RBFE 環境と OpenMM、OpenFF Toolkit、PDBFixer、AmberTools、Kartograf、LOMAP | [docs/cufep.md](docs/cufep.md) |
 
+### Docker
+
+公式イメージの [Dockerfile](docker/Dockerfile) をこのリポジトリに置いています。ビルド済みのイメージは公開していません。
+
+`fastmapper:cufep` は cuFEP のイメージの上に作るため、先に cuFEP のイメージをビルドします。FastMapper の検査は cuFEP のリビジョン [9a7fbe9](https://github.com/ytworks/cuFEP/tree/9a7fbe9896a4dcee34b9a0a01d0c9c5dc7a8f7ba) で行いました。このリビジョンのイメージはパッケージをロックから導入します。このリポジトリの外でビルドしてください。ビルドの選択肢と、ビルド時に取得する NVIDIA のランタイムについては [cuFEP の README](https://github.com/ytworks/cuFEP#installation) を参照してください。cuFEP を使わない場合、この手順は不要です。
+
+```bash
+git clone https://github.com/ytworks/cuFEP.git
+git -C cuFEP checkout 9a7fbe9896a4dcee34b9a0a01d0c9c5dc7a8f7ba
+docker build -f cuFEP/docker/Dockerfile -t cufep:9a7fbe9 cuFEP
+```
+
+続けて、このリポジトリの直下で FastMapper のイメージをビルドします。
+
+```bash
+docker build -f docker/Dockerfile -t fastmapper:cpu .
+docker build -f docker/Dockerfile --target openfe -t fastmapper:openfe .
+docker build -f docker/Dockerfile --target cufep \
+  --build-arg CUFEP_IMAGE=cufep:9a7fbe9 -t fastmapper:cufep .
+```
+
+| イメージ | 内容 | プラットフォーム |
+|---|---|---|
+| `fastmapper:cpu` | CPU でのポーズ生成と計画に使う FastMapper。約 0.6 GB | linux/amd64、linux/arm64 |
+| `fastmapper:openfe` | OpenFE 1.13.0 の環境に入れた FastMapper。OpenFE の準備と本計算に使います。約 7.6 GB | linux/amd64 |
+| `fastmapper:cufep` | `CUFEP_IMAGE` で指定した cuFEP のイメージに FastMapper を重ねたもの | linux/amd64 |
+
+`fastmapper:cpu` と `fastmapper:openfe` のパッケージは、チェックサム付きのロックで固定しています。`fastmapper:cufep` のパッケージは土台の cuFEP イメージのものです。`CUFEP_IMAGE` に別のイメージを指定した場合、パッケージの版と固定の範囲はそのイメージに従い、FastMapper の検査の対象外になります。相対結合自由エネルギー用のパッケージがないイメージではビルドが停止します。`fastmapper:openfe` のビルドは amd64 以外のアーキテクチャで停止します。ARM では `--platform linux/amd64` を付けるとエミュレーションでビルドと実行ができますが、動作は未確認です。nvMolKit による GPU 探索はイメージに含みません。
+
+イメージにエントリーポイントはありません。この README のコマンドを `docker run` の後ろにそのまま書けます。次の関数は現在のフォルダを `/work` にマウントし、呼び出したユーザーで実行します。結果はそのユーザーの所有になります。
+
+```bash
+fm() { docker run --rm --init -u "$(id -u):$(id -g)" -v "$PWD":/work fastmapper:cpu "$@"; }
+fm fastmapper --csv ligands.csv --reference reference.sdf --pdb protein.pdb \
+  --out results/run01 --backend cpu --workers 4
+```
+
+- 入力はマウントしたフォルダの中に置き、`--out` にはその下の新しいフォルダを指定します。マウントしたフォルダ自体は出力先にできません。
+- 終了コード 0、3、2 はそのまま返ります。Docker 自体の失敗は 125 から 127 です。
+- 自分のユーザーでデーモンを動かす [rootless Docker](https://docs.docker.com/engine/security/rootless/) では、`-u "$(id -u):$(id -g)"` を `-u 0:0` に置き換えます。この場合、コンテナ内のユーザー 0 がホストの自分のユーザーに対応し、他のユーザーでは自分のフォルダに書き込めません。各エンジンのガイドにある関数でも同じです。
+- エンジンの準備では、`--engine openfe` に `fastmapper:openfe`、`--engine cufep` に `fastmapper:cufep` を使います。コマンドは [OpenFE](docs/openfe.md) と [cuFEP](docs/cufep.md) のガイドにあります。cuFEP ではバックエンドが準備のときに決まるため、GPU を渡す場面をガイドに示しています。
+
 ## クイックスタート
 
 手元の入力では次のように実行します。出力先は新規または空のディレクトリにします。

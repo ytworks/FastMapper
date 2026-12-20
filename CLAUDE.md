@@ -37,6 +37,9 @@ read the affected code and tests. Share these instructions between Codex and Cla
 | Portable bundle and fallback edges | `fep.py`, `publication.py`, `output.py` | `tests/test_fep.py`, `tests/test_preflight.py` |
 | Engine setup, smoke tests and launchers | `engines/` | `tests/test_openfe_adapter.py`, `tests/test_cufep_adapter.py` |
 
+The official images are built from `docker/`. Their locks and the behavior of a built
+image are checked in `tests/test_docker.py`.
+
 Keep the CLI, Python settings, both READMEs and observable results consistent.
 Update [README.md](README.md) and its Japanese version [README.ja.md](README.ja.md) together.
 Document intentional differences, including the CLI and library worker defaults.

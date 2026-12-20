@@ -29,6 +29,38 @@ python -m pip install --no-deps -e .
 FASTMAPPER_TEST_OPENFE=1 python -m pytest -q tests/test_openfe_adapter.py::test_native_openfe_both_legs
 ```
 
+### Docker を使う場合
+
+[公式イメージ](../docker/Dockerfile)の `openfe` は、上の環境を
+[ロック](../docker/conda-linux-64-openfe.lock)で固定したものです。Python 3.12.16、
+OpenFE 1.13.0、OpenMM 8.4.0、RDKit 2025.09.6、OpenFF Toolkit 0.19.1、AmberTools 24.8 と
+FastMapper を含みます。リポジトリ直下でビルドし、作業フォルダを `/work` にマウントして使います。
+
+```bash
+docker build -f docker/Dockerfile --target openfe -t fastmapper:openfe .
+fe() { docker run --rm --init -u "$(id -u):$(id -g)" -v "$PWD":/work \
+    -e RDK_USE_LEGACY_STEREO_PERCEPTION=1 fastmapper:openfe "$@"; }
+fe fastmapper-fep prepare --input results/run01 --engine openfe \
+    --preflight all --smoke-test representative
+```
+
+入力と出力はマウントしたフォルダの中に置きます。実機テストでは `tests/` だけをマウントし、
+イメージに入っている FastMapper を検査します。
+
+```bash
+docker run --rm --init -u "$(id -u):$(id -g)" -v "$PWD/tests":/work/tests:ro \
+    -e FASTMAPPER_TEST_OPENFE=1 fastmapper:openfe \
+    python -m pytest -q tests/test_openfe_adapter.py::test_native_openfe_both_legs
+```
+
+本計算を行うときは `docker run` に `--gpus all` を加え、準備に使ったイメージで
+`run.sh` と `analyze.sh` を実行します。OpenFE では、準備のときに GPU を渡す必要はありません。
+
+このイメージは linux/amd64 専用です。ロックが linux-64 のパッケージだけを含むため、他の
+アーキテクチャではビルドが理由を表示して停止します。ARM のマシンでは build と run に
+`--platform linux/amd64` を付けるとエミュレーションで動かせますが、動作は未確認です。
+rootless Docker での `-u` の指定は [README](../README.ja.md#docker) を参照してください。
+
 ## 事前検査
 
 [FastMapper の出力](../README.ja.md)が `results/run01` の場合は次のように実行します。

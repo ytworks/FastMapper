@@ -42,6 +42,79 @@ seq 16 | xargs -P 16 -n 1 sh -c 'python benchmarks/stress_fmcs.py --workers 4'
 初期骨格探索を 150 回行います。`--workers 1` と `--workers 2` でも比較できます。
 分子の構成と修正前の結果は[再現記録](../docs/plans/2026-12-20-review-inputs-mcs.md)を参照してください。
 
+## Docker イメージの確認
+
+[公式イメージ](../docker/Dockerfile)をビルドし、イメージにアカウントのない UID で実行しました。
+Linux x86_64、Xeon Gold 6530（論理 CPU 128）、Ubuntu 24.04.4、Docker 29.6.1 です。
+`src/` は 0.2.2 の `7ce491e` から変更していません。ビルド時間はベースイメージ取得後の 1 回の値です。
+
+| イメージ | 大きさ | 主な版 | ビルド |
+|---|---:|---|---:|
+| `fastmapper:cpu` | 0.64 GB | Python 3.12.16、RDKit 2026.09.3 | 33 秒 |
+| `fastmapper:openfe` | 7.6 GB | Python 3.12.16、RDKit 2025.09.6、OpenFE 1.13.0、OpenMM 8.4.0、OpenFF Toolkit 0.19.1、AmberTools 24.8 | 335 秒 |
+| `fastmapper:cufep` | 8.92 GB | cuFEP `9a7fbe9` のイメージ（OpenMM 8.6.1、RDKit 2026.03.1、OpenFF Toolkit 0.19.0）に 1 層を追加 | 9 秒 |
+
+- `fastmapper:cpu` で TYK2 のクイックスタートを実行しました。出力 39 ファイルのうち 38 が、
+  同じ RDKit 2026.09.3 のホスト環境の結果とバイト単位で一致しました。残る `report.json` の
+  差は所要時間だけです。
+- `tests/test_docker.py` のコンテナ試験はネットワークなしで 5 件とも通過しました。終了コード 0、3、2、
+  出力の所有者、ホストで読み直した SDF と JSON、拒否時に既存ファイルが残ることを確認しています。
+- 各エンジンの実機テストは `fastmapper:openfe` と `fastmapper:cufep` で通過しました。
+  `fastmapper:openfe` に GPU を渡すと OpenMM の CUDA が RTX PRO 6000 Blackwell で力を計算し、
+  プラットフォーム間の差は許容範囲内でした。GPU を渡さない場合は Reference と CPU だけです。
+- 3D 座標から E/Z を復元したシンナムアミド 2 種と N–H ベンズアミジン 2 種を各エンジンの入力変換に
+  通しました。両イメージとも `RDK_USE_LEGACY_STEREO_PERCEPTION=1` で 4 種を保持し、`0` では
+  OpenFF が 4 種とも拒否しました。[ホスト環境の記録](#エンジンへの立体情報の受け渡し)と同じ結果です。
+
+TYK2 の 15 ペアを各イメージで準備しました。`--preflight all --smoke-test representative`、
+本計算の指定は CUDA、検査は CPU です。2 つの準備を同時に実行しました。
+
+| エンジン | 選択 15 組の通過 | 予備の採用 | 準備 | 成分数 | 棄却（予備を含む） | 終了コード | 所要時間 |
+|---|---:|---:|---:|---:|---|---:|---:|
+| OpenFE | 15 | 0 | 15 | 1 | 0 | 0 | 1019 秒 |
+| cuFEP | 10 | 5 | 15 | 1 | 元素・同位体 12、重原子対応 3 | 3 | 870 秒 |
+
+件数は [0.2.2 の macOS での記録](measurements/v022-preflight.jsonl)と同じです。部分電荷の値は
+その記録と比較していません。最後の層を変更する前のイメージでも 1 回ずつ実行し、
+件数と準備したペアは同じでした。2 回の間で AM1-BCC の部分電荷は各エンジンとも 13 分子中
+2 分子で変わり、差は最大 0.00097 e でした。[条件と全項目](measurements/v022-docker.jsonl)を参照してください。
+
+上の cuFEP の準備は GPU を渡さずに実行しました。cuFEP はこのとき標準の OpenMM を選び、
+`component-0001.yaml` のバックエンドは `openmm` でした。
+
+### レビュー後の再確認
+
+[PR #3 のレビュー](https://github.com/ytworks/FastMapper/pull/3#pullrequestreview-6428390071)を受けて
+修正し、同じホストで確認しました。
+
+- **wheel の中身。** `src/fastmapper` に SDF、SQLite、CSV のダミーを置いて wheel をビルドすると、
+  修正前は 3 つとも収録されました。ビルドコンテキストを `.py` とロックに絞った後は収録されません。
+  再ビルドした `fastmapper:cpu` のモジュール 19 個は修正前と同じ内容で、TYK2 の出力もホスト環境と
+  所要時間を除いて一致しました。コンテナ試験は 14 件が通過しました。
+- **cuFEP の土台。** 文書の手順で `9a7fbe9` を checkout し `cufep:9a7fbe9` をビルドしました。
+  conda と pip のパッケージ一覧、`/opt/cufep` のファイル、cuPotential のコミットは、上の確認に使った
+  イメージと一致しました。環境とプラグインの層はこのホストのビルドキャッシュから得ています。
+  その上の `fastmapper:cufep` で実機テストが通過しました。
+- **GPU の有無。** GPU なしでは `cufep --help` が終了コード 0、`cufep check-env` が 1 でした。
+  `--gpus all` では `check-env` が 0 で、cuPotential が使用可能と表示されました。
+- **cuPotential での準備。** `--gpus all --shm-size=16g` を付けて TYK2 を 1 回準備すると、
+  バックエンドは `cupotential` になりました。選択 15 組中 10 組が通過し、予備 5 組を採用して
+  15 組、1 成分、終了コード 3、788 秒でした。準備したペアは GPU なしの場合と同じです。
+  部分電荷は 13 分子中 1 分子で変わり、差は最大 0.00097 e でした。
+- **`openfe` のアーキテクチャ検査。** `--build-arg TARGETARCH=arm64` を指定すると、ステージの
+  最初の手順で理由を表示して停止しました。再ビルドしたイメージで実機テストが通過しました。
+
+**未確認の項目。** p38 と HIF2α はイメージ内で準備していません。本計算は起動していません。
+`fastmapper:cpu` の linux/arm64 は上のレビューで確認されました。Apple Silicon の Docker Desktop で
+コンテナ試験 5 件が通過し、TYK2 の 13 ポーズ、15 ペア、全ペアの重原子対応が amd64 のイメージと
+一致したという報告です。両イメージの間で 6 ペアの水素の対応番号が異なり、結合先の重原子と同位体は
+整合していました。この確認は本記録の測定には含めていません。実際の arm64 でのアーキテクチャ検査、
+`fastmapper:openfe` のエミュレーションでの動作、rootless Docker での実行は未確認です。エンジンのイメージで CPU 試験全体を、インストール済みの
+パッケージに対して実行すると 198 件が通過し 7 件が失敗しました。7 件は `tests/test_gpu.py` の
+GPU ワーカーの模擬試験です。インストール済みの FastMapper と同じ場所に本物の `pytorch-cpu` が
+あり、試験用の `torch` より先に読み込まれます。チェックアウトを読み込ませると各イメージで
+15 件が通過しました。
+
 ## 0.2.2 の再検証
 
 Apple M6、macOS arm64、Python 3.12.15、RDKit 2026.09.3 で、

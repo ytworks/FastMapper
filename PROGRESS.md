@@ -40,6 +40,9 @@ Production simulations and free-energy estimation belong to the downstream engin
   environment passed 200 including both native tests and PDBFixer. The GPU
   device test passed on Linux with CPU recovery on the known problem pair.
   See the [portable format](docs/format.md).
+- [Official images](docs/plans/2026-12-20-docker-images.md) for CPU planning, OpenFE
+  and cuFEP build from `docker/Dockerfile` with locked packages. No image is
+  published and the GPU search is left out. See the [checks](benchmarks/README.md).
 - HIF2α remains split. Virtual molecules need protonation and pose review. No
   independent validation or ΔΔG measurements.
 - [GPU checks](benchmarks/README.md#gpu-実機検証) on an idle RTX PRO 6000
@@ -48,6 +51,35 @@ Production simulations and free-energy estimation belong to the downstream engin
   CPU recovery preserved all 88 pairs. Use CPU on this setup. The cause remains open.
 
 ## Change Log
+
+### 2026-12-20 — [amendment] Address the review of the Docker images
+
+- Amends "Build and check the official Docker images". The wheel in the images
+  now holds the modules only. The cuFEP base is fixed to revision 9a7fbe9. The
+  earlier cuFEP preparation ran without a GPU, so its backend was stock OpenMM.
+  With `--gpus all` the same plan gave cuPotential and the same pairs. `openfe`
+  is linux/amd64 only. `fastmapper:cpu` on linux/arm64 was checked in the review
+  of PR #3. See `docs/plans/2026-12-20-docker-images.md` and `benchmarks/README.md`.
+  Not checked: rootless Docker and `openfe` under emulation.
+
+### 2026-12-20 — [progress] Build and check the official Docker images
+
+- Closed the [image plan](docs/plans/2026-12-20-docker-images.md). `fastmapper:cpu`
+  (0.64 GB) gave the host's TYK2 files apart from timings. In `fastmapper:openfe`
+  (7.6 GB) and `fastmapper:cufep`, on cuFEP 9a7fbe9 with OpenMM 8.6.1, the native
+  tests passed and TYK2 preparation gave the counts of the 0.2.2 record. Both
+  engine builds now stop when the environment lacks what `fastmapper-fep` needs.
+  See `benchmarks/README.md` and `benchmarks/measurements/v022-docker.jsonl`.
+  Not checked: p38 and HIF2α in the images, production runs and linux/arm64.
+
+### 2026-12-20 — [design] Plan the official Docker images
+
+- The [image plan](docs/plans/2026-12-20-docker-images.md) puts three targets in
+  `docker/Dockerfile`: `cpu`, `openfe` and `cufep`, the last on top of a locally
+  built cuFEP image. Packages come from locks with checksums. No image is
+  published and the nvMolKit search is left out, because no GPU candidate was
+  adopted on the Blackwell device. The images have no entry point, so that the
+  documented commands and their exit codes are the same in a container.
 
 ### 2026-12-20 — [progress] Verify 0.2.2 with both engines
 
