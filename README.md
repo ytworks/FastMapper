@@ -82,21 +82,32 @@ The optional parts are installed separately, and each engine needs its own envir
 
 ### Docker
 
-The [Dockerfile](docker/Dockerfile) of the official images is in this repository. Build an image from the repository root. No pre-built image is published.
+The [Dockerfile](docker/Dockerfile) of the official images is in this repository. No pre-built image is published.
+
+`fastmapper:cufep` goes on top of an image of cuFEP, which you build first. The checks of FastMapper ran on cuFEP revision [9a7fbe9](https://github.com/ytworks/cuFEP/tree/9a7fbe9896a4dcee34b9a0a01d0c9c5dc7a8f7ba). Its image installs its packages from a lock. Build that revision outside this repository. The [cuFEP README](https://github.com/ytworks/cuFEP#installation) explains the options of this build and the NVIDIA runtime it downloads. Skip this step if you do not use cuFEP.
+
+```bash
+git clone https://github.com/ytworks/cuFEP.git
+git -C cuFEP checkout 9a7fbe9896a4dcee34b9a0a01d0c9c5dc7a8f7ba
+docker build -f cuFEP/docker/Dockerfile -t cufep:9a7fbe9 cuFEP
+```
+
+Then build the images of FastMapper from the root of this repository.
 
 ```bash
 docker build -f docker/Dockerfile -t fastmapper:cpu .
 docker build -f docker/Dockerfile --target openfe -t fastmapper:openfe .
-docker build -f docker/Dockerfile --target cufep -t fastmapper:cufep .
+docker build -f docker/Dockerfile --target cufep \
+  --build-arg CUFEP_IMAGE=cufep:9a7fbe9 -t fastmapper:cufep .
 ```
 
-| Image | Contents |
-|---|---|
-| `fastmapper:cpu` | FastMapper for pose generation and planning on CPU. About 0.6 GB |
-| `fastmapper:openfe` | FastMapper in the OpenFE 1.13.0 environment, for preparation and production with OpenFE. About 7.6 GB |
-| `fastmapper:cufep` | FastMapper on top of the [cuFEP image](https://github.com/ytworks/cuFEP#installation). Build that image first as `cufep:latest`, or name another one with `--build-arg CUFEP_IMAGE=`. The build stops if that image lacks the packages for relative binding free energies |
+| Image | Contents | Platform |
+|---|---|---|
+| `fastmapper:cpu` | FastMapper for pose generation and planning on CPU. About 0.6 GB | linux/amd64, linux/arm64 |
+| `fastmapper:openfe` | FastMapper in the OpenFE 1.13.0 environment, for preparation and production with OpenFE. About 7.6 GB | linux/amd64 |
+| `fastmapper:cufep` | FastMapper on top of the cuFEP image named by `CUFEP_IMAGE` | linux/amd64 |
 
-The packages of each image are fixed by a lock with checksums. The GPU search with nvMolKit is not in the images. The images were built and tested on linux/amd64 only.
+The packages of `fastmapper:cpu` and `fastmapper:openfe` are fixed by locks with checksums. The packages of `fastmapper:cufep` are those of the cuFEP image below it. With another image in `CUFEP_IMAGE`, the versions and how far they are fixed follow that image, and the checks of FastMapper do not cover it. The build stops if that image lacks the packages for relative binding free energies. The build of `fastmapper:openfe` stops on an architecture other than amd64. On ARM, `--platform linux/amd64` builds and runs it under emulation, which was not tested. The GPU search with nvMolKit is not in the images.
 
 The images have no entry point, so the commands of this README run unchanged behind `docker run`. The function below mounts the current folder at `/work` and runs as the calling user, so the results belong to you.
 
@@ -108,7 +119,8 @@ fm fastmapper --csv ligands.csv --reference reference.sdf --pdb protein.pdb \
 
 - Keep the inputs in the mounted folder and give `--out` as a new folder below it. The output cannot be the mounted folder itself.
 - The exit codes 0, 3 and 2 are returned unchanged. Docker reports its own failures with 125 to 127.
-- For engine preparation, use `fastmapper:openfe` with `--engine openfe` and `fastmapper:cufep` with `--engine cufep`. The guides for [OpenFE](docs/openfe.md) and [cuFEP](docs/cufep.md) give the commands.
+- With [rootless Docker](https://docs.docker.com/engine/security/rootless/), where your own user runs the daemon, replace `-u "$(id -u):$(id -g)"` with `-u 0:0`. User 0 in the container is then your user on the host, and any other user cannot write to your folder. The same holds for the functions in the engine guides.
+- For engine preparation, use `fastmapper:openfe` with `--engine openfe` and `fastmapper:cufep` with `--engine cufep`. The guides for [OpenFE](docs/openfe.md) and [cuFEP](docs/cufep.md) give the commands. With cuFEP, the backend is chosen during preparation, so the guide shows when to pass the GPU.
 
 ## Quick start
 

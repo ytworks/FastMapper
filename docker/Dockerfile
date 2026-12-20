@@ -4,7 +4,8 @@
 #
 #   docker build -f docker/Dockerfile -t fastmapper:cpu .
 #   docker build -f docker/Dockerfile --target openfe -t fastmapper:openfe .
-#   docker build -f docker/Dockerfile --target cufep -t fastmapper:cufep .
+#   docker build -f docker/Dockerfile --target cufep \
+#       --build-arg CUFEP_IMAGE=cufep:9a7fbe9 -t fastmapper:cufep .
 #
 #   docker run --rm --init -u "$(id -u):$(id -g)" -v "$PWD":/work fastmapper:cpu \
 #       fastmapper --csv ligands.csv --reference reference.sdf --pdb protein.pdb \
@@ -12,10 +13,13 @@
 #
 # Targets:
 #   cpu     Pose transfer and network planning on CPU. The default target.
+#           linux/amd64 and linux/arm64.
 #   openfe  The OpenFE 1.13.0 environment, for `fastmapper-fep prepare --engine openfe`
-#           and the production launchers it writes.
+#           and the production launchers it writes. linux/amd64 only.
 #   cufep   FastMapper on top of an official cuFEP image that was built locally
-#           (CUFEP_IMAGE, default cufep:latest). cuFEP itself is not changed.
+#           (CUFEP_IMAGE). cuFEP itself is not changed, and its packages are those of
+#           that image. The default names the image of the cuFEP revision the checks
+#           ran on. linux/amd64 only.
 # The GPU search with nvMolKit is in none of them. See docs/gpu.md.
 #
 # Every package comes from a lock with checksums (docker/requirements-cpu.lock,
@@ -28,7 +32,9 @@
 
 ARG PYTHON_IMAGE=python:3.12-slim-trixie
 ARG UBUNTU_IMAGE=ubuntu:24.04
-ARG CUFEP_IMAGE=cufep:latest
+# The image of cuFEP 9a7fbe9896a4dcee34b9a0a01d0c9c5dc7a8f7ba, built from that revision.
+# Its Dockerfile installs an explicit lock. The one of cuFEP main resolves its packages.
+ARG CUFEP_IMAGE=cufep:9a7fbe9
 
 # === the wheel, built once for every target =====================================
 FROM ${PYTHON_IMAGE} AS wheel
@@ -40,7 +46,16 @@ RUN pip wheel --no-cache-dir --no-deps -w /dist /src
 # === OpenFE =====================================================================
 FROM ${UBUNTU_IMAGE} AS openfe
 
+ARG TARGETARCH
 ARG MICROMAMBA_VERSION=2.10.0
+
+# The lock and micromamba below are linux-64. Stop on another architecture with the
+# reason, before an x86-64 program fails to start there.
+RUN if [ "${TARGETARCH}" != "amd64" ]; then \
+      echo "The openfe target is linux/amd64 only: docker/conda-linux-64-openfe.lock" \
+           "holds linux-64 packages. Build and run it with --platform linux/amd64." >&2; \
+      exit 1; \
+    fi
 
 ENV DEBIAN_FRONTEND=noninteractive \
     MAMBA_ROOT_PREFIX=/opt/conda \

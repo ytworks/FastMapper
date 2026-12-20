@@ -1,9 +1,9 @@
-# Allow list. Results, local environments and private inputs never enter the build context.
+# Allow list. Only what the build copies enters the build context. Results, local
+# environments and inputs kept next to the sources reach neither the wheel nor an image.
 *
 !pyproject.toml
 !README.md
 !LICENSE
-!src
-!docker
-**/__pycache__
-**/*.py[cod]
+!src/fastmapper/**/*.py
+!docker/requirements-cpu.lock
+!docker/conda-linux-64-openfe.lock

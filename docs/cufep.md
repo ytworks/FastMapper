@@ -29,26 +29,62 @@ fastmapper-fep prepare --input results/run01 --engine cufep \
 
 ### Docker を使う場合
 
-[公式イメージ](../docker/Dockerfile)の `cufep` は、手元でビルドした
-[cuFEP のイメージ](https://github.com/ytworks/cuFEP#installation)に FastMapper を重ねます。
-cuFEP 側のパッケージは変更しません。cuFEP のイメージ名が `cufep:latest` 以外のときは
-`--build-arg CUFEP_IMAGE=` で指定します。Kartograf や `cufep.rbfe` を含まない古い
-イメージではビルドが停止します。リポジトリ直下で実行してください。
+[公式イメージ](../docker/Dockerfile)の `cufep` は、手元でビルドした cuFEP のイメージに FastMapper を
+重ねます。cuFEP 側のパッケージは変更しません。対応するプラットフォームは linux/amd64 です。
+
+FastMapper の検査は cuFEP の
+[9a7fbe9](https://github.com/ytworks/cuFEP/tree/9a7fbe9896a4dcee34b9a0a01d0c9c5dc7a8f7ba) で行いました。
+このリビジョンの Dockerfile はパッケージを明示ロックから導入し、OpenMM は 8.6.1 です。
+cuFEP の `main` はビルド時に依存を解決するため、同じ環境にはなりません。まず FastMapper の
+リポジトリの外で、このリビジョンのイメージをビルドします。ビルドの選択肢と、ビルド時に取得する
+NVIDIA のランタイムについては [cuFEP の README](https://github.com/ytworks/cuFEP#installation) を
+参照してください。
 
 ```bash
-docker build -f docker/Dockerfile --target cufep -t fastmapper:cufep .
+git clone https://github.com/ytworks/cuFEP.git
+git -C cuFEP checkout 9a7fbe9896a4dcee34b9a0a01d0c9c5dc7a8f7ba
+docker build -f cuFEP/docker/Dockerfile -t cufep:9a7fbe9 cuFEP
+```
+
+続けて FastMapper のリポジトリ直下で FastMapper を重ね、実機テストを実行します。
+
+```bash
+docker build -f docker/Dockerfile --target cufep \
+    --build-arg CUFEP_IMAGE=cufep:9a7fbe9 -t fastmapper:cufep .
 docker run --rm --init -u "$(id -u):$(id -g)" -v "$PWD/tests":/work/tests:ro \
     -e FASTMAPPER_TEST_CUFEP=1 fastmapper:cufep \
     python -m pytest -q tests/test_cufep_adapter.py::test_native_cufep_both_legs
+```
+
+`CUFEP_IMAGE` には別の cuFEP イメージも指定できます。その場合、パッケージの版と固定の範囲は
+そのイメージに従い、FastMapper の検査の対象外になります。Kartograf や `cufep.rbfe` を含まない
+イメージではビルドが停止します。
+
+このイメージでは cuFEP のエントリーポイントを外しています。cuFEP のコマンドは名前を付けて呼びます。
+
+```bash
 cu() { docker run --rm --init -u "$(id -u):$(id -g)" -v "$PWD":/work \
     -e RDK_USE_LEGACY_STEREO_PERCEPTION=1 fastmapper:cufep "$@"; }
-cu fastmapper-fep prepare --input results/run01 --engine cufep \
+cu cufep --help
+```
+
+**バックエンドは準備のときに決まります。** GPU を渡さずに準備すると、cuFEP は cuPotential を
+使えないと判断して標準の OpenMM を選び、FastMapper がその名前を `component-*.yaml` に保存します。
+本計算のときだけ GPU を渡しても cuPotential には切り替わりません。cuPotential で本計算を行う場合は、
+GPU の検査と準備から `--gpus all` を付けます。`cufep check-env` は CUDA が見えないと終了コード 1 を
+返します。`--shm-size=16g` は、cuFEP が本計算でレプリカの座標を共有メモリに置くための指定です。
+
+```bash
+cug() { docker run --rm --init --gpus all --shm-size=16g -u "$(id -u):$(id -g)" \
+    -v "$PWD":/work -e RDK_USE_LEGACY_STEREO_PERCEPTION=1 fastmapper:cufep "$@"; }
+cug cufep check-env
+cug fastmapper-fep prepare --input results/run01 --engine cufep \
     --preflight all --smoke-test representative
 ```
 
-このイメージでは cuFEP のエントリーポイントを外しています。cuFEP のコマンドは
-`cu cufep check-env` のように名前を付けて呼びます。本計算を行うときは、cuFEP の手順と同じく
-`docker run` に `--gpus all --shm-size=16g` を加えます。
+標準の OpenMM で本計算を行う場合は、同じ準備を `cu` で実行します。どちらの場合も検査と短い MD は
+CPU で実行し、本計算の `run.sh` と `analyze.sh` は `cug` で実行します。rootless Docker での
+`-u` の指定は [README](../README.ja.md#docker) を参照してください。
 
 本計算用の設定は既定で CUDA を使用します。CPU だけで本計算も行う場合は準備時に
 `--platform cpu` を指定します。その場合は OpenMM の CPU を使用します。cuPotential

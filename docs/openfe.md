@@ -54,7 +54,12 @@ docker run --rm --init -u "$(id -u):$(id -g)" -v "$PWD/tests":/work/tests:ro \
 ```
 
 本計算を行うときは `docker run` に `--gpus all` を加え、準備に使ったイメージで
-`run.sh` と `analyze.sh` を実行します。
+`run.sh` と `analyze.sh` を実行します。OpenFE では、準備のときに GPU を渡す必要はありません。
+
+このイメージは linux/amd64 専用です。ロックが linux-64 のパッケージだけを含むため、他の
+アーキテクチャではビルドが理由を表示して停止します。ARM のマシンでは build と run に
+`--platform linux/amd64` を付けるとエミュレーションで動かせますが、動作は未確認です。
+rootless Docker での `-u` の指定は [README](../README.ja.md#docker) を参照してください。
 
 ## 事前検査
 

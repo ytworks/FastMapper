@@ -52,6 +52,16 @@ Production simulations and free-energy estimation belong to the downstream engin
 
 ## Change Log
 
+### 2026-12-20 — [amendment] Address the review of the Docker images
+
+- Amends "Build and check the official Docker images". The wheel in the images
+  now holds the modules only. The cuFEP base is fixed to revision 9a7fbe9. The
+  earlier cuFEP preparation ran without a GPU, so its backend was stock OpenMM.
+  With `--gpus all` the same plan gave cuPotential and the same pairs. `openfe`
+  is linux/amd64 only. `fastmapper:cpu` on linux/arm64 was checked in the review
+  of PR #3. See `docs/plans/2026-12-20-docker-images.md` and `benchmarks/README.md`.
+  Not checked: rootless Docker and `openfe` under emulation.
+
 ### 2026-12-20 — [progress] Build and check the official Docker images
 
 - Closed the [image plan](docs/plans/2026-12-20-docker-images.md). `fastmapper:cpu`

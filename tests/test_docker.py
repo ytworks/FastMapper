@@ -4,6 +4,7 @@ import csv
 import json
 import os
 import re
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -23,6 +24,10 @@ DOCKER = ROOT / "docker"
 IMAGE = os.environ.get("FASTMAPPER_TEST_DOCKER")
 container = pytest.mark.skipif(
     not IMAGE, reason="Set FASTMAPPER_TEST_DOCKER to a built image such as fastmapper:cpu"
+)
+_WHEEL_NAMES = (
+    "import glob, zipfile; "
+    "print(*zipfile.ZipFile(glob.glob('/dist/*.whl')[0]).namelist(), sep='\\n')"
 )
 
 
@@ -44,9 +49,11 @@ def test_cpu_lock_pins_every_requirement():
         assert requirement.specifier.contains(pins[requirement.name]), requirement
 
 
-def test_openfe_lock_holds_the_environment_file():
+def _check_openfe_lock(lock_lines, environment_lines):
+    first, *packages = lock_lines
+    assert first == "@EXPLICIT"
     lock = {}
-    for line in _lines(DOCKER / "conda-linux-64-openfe.lock")[1:]:
+    for line in packages:
         # Each package has a checksum, so the build resolves and trusts nothing.
         url, checksum = line.split("#")
         assert url.startswith("https://conda.anaconda.org/conda-forge/")
@@ -55,32 +62,69 @@ def test_openfe_lock_holds_the_environment_file():
         assert lock.setdefault(name, version) == version
     wanted = dict(
         re.fullmatch(r"  - ([a-z0-9-]+)=?(.*)", line).groups()
-        for line in _lines(DOCKER / "environment-openfe.yml")
+        for line in environment_lines
         if line.startswith("  - ") and line != "  - conda-forge"
     )
+    # A requirement named without a version must be in the lock as well.
+    assert wanted.keys() <= lock.keys(), sorted(wanted.keys() - lock.keys())
     assert wanted["openfe"] == lock["openfe"] == openfe._VERSION
     for name, spec in wanted.items():
         spec = spec.removesuffix(".*")
         assert not spec or lock[name] == spec or lock[name].startswith(spec + "."), name
 
 
+def test_openfe_lock_holds_the_environment_file():
+    _check_openfe_lock(
+        _lines(DOCKER / "conda-linux-64-openfe.lock"), _lines(DOCKER / "environment-openfe.yml")
+    )
+
+
+@pytest.mark.parametrize(
+    "missing", ["@EXPLICIT", "pip", "pytest", "numpy", "scipy", "networkx", "openfe"]
+)
+def test_openfe_lock_check_sees_a_missing_line(missing):
+    # CI does not build the openfe target, so this check is what notices a lost package,
+    # also one the environment file names without a version.
+    lines = _lines(DOCKER / "conda-linux-64-openfe.lock")
+    package = re.compile(rf"/{re.escape(missing)}-[^-/]+-[^-/]+\.(conda|tar\.bz2)#")
+    kept = [line for line in lines if line != missing and not package.search(line)]
+    assert len(kept) == len(lines) - 1
+    with pytest.raises(AssertionError):
+        _check_openfe_lock(kept, _lines(DOCKER / "environment-openfe.yml"))
+
+
 def test_default_target_and_build_context():
-    stages = re.findall(r"^FROM \S+ AS (\S+)", (DOCKER / "Dockerfile").read_text(), re.MULTILINE)
+    dockerfile = (DOCKER / "Dockerfile").read_text()
+    stages = re.findall(r"^FROM \S+ AS (\S+)", dockerfile, re.MULTILINE)
     # A build without --target must not need the cuFEP image, which only exists locally.
     assert stages[-1] == "cpu" and set(stages) == {"wheel", "openfe", "cufep", "cpu"}
     for name in ("README.md", "README.ja.md"):
         text = (ROOT / name).read_text(encoding="utf-8")
         assert all(f"--target {stage}" in text for stage in ("openfe", "cufep")), name
-    # Allow list. Results, local environments and private inputs stay out of the context.
+    # Allow list of what the build copies. Inputs next to the sources stay out of it.
     rules = _lines(ROOT / ".dockerignore")
-    assert rules[0] == "*"
-    assert {rule[1:] for rule in rules if rule.startswith("!")} == {
+    assert rules[0] == "*" and all(rule.startswith("!") for rule in rules[1:])
+    assert {rule[1:] for rule in rules[1:]} == {
         "pyproject.toml",
         "README.md",
         "LICENSE",
-        "src",
-        "docker",
+        "src/fastmapper/**/*.py",
+        "docker/requirements-cpu.lock",
+        "docker/conda-linux-64-openfe.lock",
     }
+
+
+def test_documented_cufep_base_is_the_default_of_the_build():
+    # The guides build the cuFEP image of one revision and name it. The build uses the
+    # same name when none is given, so an unchecked cufep:latest is never taken silently.
+    dockerfile = (DOCKER / "Dockerfile").read_text()
+    (base,) = re.findall(r"^ARG CUFEP_IMAGE=(\S+)$", dockerfile, re.MULTILINE)
+    for name in ("README.md", "README.ja.md", "docs/cufep.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        (revision,) = set(re.findall(r"git -C cuFEP checkout ([0-9a-f]{40})", text))
+        assert base == f"cufep:{revision[:7]}" and revision in dockerfile, name
+        assert f"docker build -f cuFEP/docker/Dockerfile -t {base} cuFEP" in text, name
+        assert f"--build-arg CUFEP_IMAGE={base}" in text, name
 
 
 def _inputs(folder):
@@ -121,6 +165,39 @@ def _run(folder, *command):
 
 def _tree(folder):
     return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+@container
+def test_wheel_holds_only_the_modules(tmp_path):
+    # Every image installs this wheel. Local inputs next to the sources must not be in it.
+    for name in ("pyproject.toml", "README.md", "LICENSE", ".dockerignore"):
+        shutil.copy(ROOT / name, tmp_path / name)
+    shutil.copytree(ROOT / "src", tmp_path / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(DOCKER, tmp_path / "docker")
+    for stray in ("local_sample.sdf", "local_sample.sqlite", "engines/private.csv"):
+        (tmp_path / "src/fastmapper" / stray).write_text("private")
+    tag = f"fastmapper-test-wheel:{os.getpid()}"
+    build = subprocess.run(
+        ["docker", "build", "-q", "-f", str(tmp_path / "docker/Dockerfile")]
+        + ["--target", "wheel", "-t", tag, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=900,
+        check=False,
+    )
+    assert build.returncode == 0, build.stderr
+    try:
+        listing = subprocess.run(
+            ["docker", "run", "--rm", "--network", "none", tag, "python", "-c", _WHEEL_NAMES],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=True,
+        )
+    finally:
+        subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, check=False)
+    modules = {str(p.relative_to(ROOT / "src")) for p in (ROOT / "src").rglob("*.py")}
+    assert {n for n in listing.stdout.split() if ".dist-info/" not in n} == modules
 
 
 @container
