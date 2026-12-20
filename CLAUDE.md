@@ -37,7 +37,8 @@ read the affected code and tests. Share these instructions between Codex and Cla
 | Portable bundle and fallback edges | `fep.py`, `publication.py`, `output.py` | `tests/test_fep.py`, `tests/test_preflight.py` |
 | Engine setup, smoke tests and launchers | `engines/` | `tests/test_openfe_adapter.py`, `tests/test_cufep_adapter.py` |
 
-Keep the CLI, Python settings, [README](README.md) and observable results consistent.
+Keep the CLI, Python settings, both READMEs and observable results consistent.
+Update [README.md](README.md) and its Japanese version [README.ja.md](README.ja.md) together.
 Document intentional differences, including the CLI and library worker defaults.
 Use [docs/gpu.md](docs/gpu.md) for NVIDIA setup and
 [benchmarks/README.md](benchmarks/README.md) for data provenance and measurements.

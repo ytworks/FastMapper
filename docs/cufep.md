@@ -1,5 +1,7 @@
 # cuFEP 用の RBFE 計算準備
 
+*This guide is available in Japanese only. The [English README](../README.md) gives an overview.*
+
 FastMapper は [cuFEP の RBFE](https://github.com/ytworks/cuFEP/blob/main/docs/rbfe.md)
 にペアと全水素付きの 3D ポーズを渡します。cuFEP の
 [設定](https://github.com/ytworks/cuFEP/blob/main/src/cufep/rbfe/config.py#L36-L91)

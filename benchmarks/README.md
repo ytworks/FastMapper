@@ -1,10 +1,12 @@
 # OpenFF 3標的での検証
 
+*This guide is available in Japanese only. The [English README](../README.md) gives an overview.*
+
 [OpenFF Protein-Ligand Benchmark の固定リビジョン](https://github.com/openforcefield/protein-ligand-benchmark/tree/922df8e1c868f9597e8b562b92f463e83e3a45b7/data) の TYK2、p38、HIF2α を使用しました。各標的の `02_ligands/ligands.sdf` と `01_protein/crd/protein.pdb` だけを取得します。入力の利用条件は[配布元](https://github.com/openforcefield/protein-ligand-benchmark)を確認してください。
 
 ## 手順
 
-[インストール](../README.md)後にリポジトリ直下で実行します。以下は初回用です。再実行時には新しい計測フォルダを指定します。`prepare` は既存の `ligands.sdf` と `protein.pdb` があれば再利用し、CSVと参照SDFを作り直します。
+[インストール](../README.ja.md)後にリポジトリ直下で実行します。以下は初回用です。再実行時には新しい計測フォルダを指定します。`prepare` は既存の `ligands.sdf` と `protein.pdb` があれば再利用し、CSVと参照SDFを作り直します。
 
 ```bash
 root=results/benchmark01

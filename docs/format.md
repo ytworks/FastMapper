@@ -1,5 +1,7 @@
 # FastMapper 全原子データ形式 v2
 
+*This guide is available in Japanese only. The [English README](../README.md) gives an overview.*
+
 別のエンジンで入力を組み立てる場合、計画ディレクトリの `common/` にある
 `manifest.json`、`ligands.sdf`、`protein.pdb` を一緒に扱います。
 `fastmapper-fep` は照合用に `pairs/` の SDF と JSON も読みます。
