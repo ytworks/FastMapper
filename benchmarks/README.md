@@ -42,6 +42,50 @@ seq 16 | xargs -P 16 -n 1 sh -c 'python benchmarks/stress_fmcs.py --workers 4'
 初期骨格探索を 150 回行います。`--workers 1` と `--workers 2` でも比較できます。
 分子の構成と修正前の結果は[再現記録](../docs/plans/2026-12-20-review-inputs-mcs.md)を参照してください。
 
+## Docker イメージの確認
+
+[公式イメージ](../docker/Dockerfile)をビルドし、イメージにアカウントのない UID で実行しました。
+Linux x86_64、Xeon Gold 6530（論理 CPU 128）、Ubuntu 24.04.4、Docker 29.6.1 です。
+`src/` は 0.2.2 の `7ce491e` から変更していません。ビルド時間はベースイメージ取得後の 1 回の値です。
+
+| イメージ | 大きさ | 主な版 | ビルド |
+|---|---:|---|---:|
+| `fastmapper:cpu` | 0.64 GB | Python 3.12.16、RDKit 2026.09.3 | 33 秒 |
+| `fastmapper:openfe` | 7.6 GB | Python 3.12.16、RDKit 2025.09.6、OpenFE 1.13.0、OpenMM 8.4.0、OpenFF Toolkit 0.19.1、AmberTools 24.8 | 335 秒 |
+| `fastmapper:cufep` | 8.92 GB | cuFEP `9a7fbe9` のイメージ（OpenMM 8.6.1、RDKit 2026.03.1、OpenFF Toolkit 0.19.0）に 1 層を追加 | 9 秒 |
+
+- `fastmapper:cpu` で TYK2 のクイックスタートを実行しました。出力 39 ファイルのうち 38 が、
+  同じ RDKit 2026.09.3 のホスト環境の結果とバイト単位で一致しました。残る `report.json` の
+  差は所要時間だけです。
+- `tests/test_docker.py` のコンテナ試験はネットワークなしで 5 件とも通過しました。終了コード 0、3、2、
+  出力の所有者、ホストで読み直した SDF と JSON、拒否時に既存ファイルが残ることを確認しています。
+- 各エンジンの実機テストは `fastmapper:openfe` と `fastmapper:cufep` で通過しました。
+  `fastmapper:openfe` に GPU を渡すと OpenMM の CUDA が RTX PRO 6000 Blackwell で力を計算し、
+  プラットフォーム間の差は許容範囲内でした。GPU を渡さない場合は Reference と CPU だけです。
+- 3D 座標から E/Z を復元したシンナムアミド 2 種と N–H ベンズアミジン 2 種を各エンジンの入力変換に
+  通しました。両イメージとも `RDK_USE_LEGACY_STEREO_PERCEPTION=1` で 4 種を保持し、`0` では
+  OpenFF が 4 種とも拒否しました。[ホスト環境の記録](#エンジンへの立体情報の受け渡し)と同じ結果です。
+
+TYK2 の 15 ペアを各イメージで準備しました。`--preflight all --smoke-test representative`、
+本計算の指定は CUDA、検査は CPU です。2 つの準備を同時に実行しました。
+
+| エンジン | 選択 15 組の通過 | 予備の採用 | 準備 | 成分数 | 棄却（予備を含む） | 終了コード | 所要時間 |
+|---|---:|---:|---:|---:|---|---:|---:|
+| OpenFE | 15 | 0 | 15 | 1 | 0 | 0 | 1019 秒 |
+| cuFEP | 10 | 5 | 15 | 1 | 元素・同位体 12、重原子対応 3 | 3 | 870 秒 |
+
+件数は [0.2.2 の macOS での記録](measurements/v022-preflight.jsonl)と同じです。部分電荷の値は
+その記録と比較していません。最後の層を変更する前のイメージでも 1 回ずつ実行し、
+件数と準備したペアは同じでした。2 回の間で AM1-BCC の部分電荷は各エンジンとも 13 分子中
+2 分子で変わり、差は最大 0.00097 e でした。[条件と全項目](measurements/v022-docker.jsonl)を参照してください。
+
+**未確認の項目。** p38 と HIF2α はイメージ内で準備していません。本計算は起動していません。
+linux/arm64 でのビルドと実行は未確認です。エンジンのイメージで CPU 試験全体を、インストール済みの
+パッケージに対して実行すると 198 件が通過し 7 件が失敗しました。7 件は `tests/test_gpu.py` の
+GPU ワーカーの模擬試験です。インストール済みの FastMapper と同じ場所に本物の `pytorch-cpu` が
+あり、試験用の `torch` より先に読み込まれます。チェックアウトを読み込ませると各イメージで
+15 件が通過しました。
+
 ## 0.2.2 の再検証
 
 Apple M6、macOS arm64、Python 3.12.15、RDKit 2026.09.3 で、

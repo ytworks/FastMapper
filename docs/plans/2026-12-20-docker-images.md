@@ -1,6 +1,6 @@
 # 公式 Docker イメージ
 
-Status: In progress
+Status: Done
 Refs: [cuFEP の公式イメージ](https://github.com/ytworks/cuFEP/blob/main/docker/Dockerfile)、
 [OpenFE の環境](../openfe.md)、[cuFEP の環境](../cufep.md)
 
@@ -62,7 +62,38 @@ RTX PRO 6000 Blackwell では GPU の候補が採用されておらず、原因�
   を再確認する。
 - linux/arm64 は未検証。
 
-## 事前に分かっている差異
+## 結果
+
+測定条件と数値は [Docker イメージの確認](../../benchmarks/README.md#docker-イメージの確認)と
+`benchmarks/measurements/v022-docker.jsonl` にある。
+
+- 3 つのターゲットをビルドし、イメージにアカウントのない UID で実行した。
+- `cpu` の TYK2 の出力は、所要時間を除きホスト環境と一致した。
+- `openfe` と `cufep` で各エンジンの実機テストと TYK2 の準備が通過した。採用数、成分数、
+  棄却理由の件数は 0.2.2 のホスト環境の記録と同じだった。
+- linux-64 で OpenFE の検証済みの組合せがそのまま解決できた。CUDA は 12.9 に固定した。
+  OpenMM の CUDA プラットフォームは Blackwell で動作した。
+- 現行の cuFEP イメージ（`9a7fbe9`、OpenMM 8.6.1）で実機テストが通過した。
+
+計画から変えた点。
+
+- 両エンジンのターゲットで、ビルド時に `fastmapper-fep` の環境検査を実行する。
+  相対結合自由エネルギーが入る前の cuFEP イメージを指定すると、準備時ではなくビルド時に止まる。
+- `openfe` は conda の activate を使わない。activate が設定する `AMBERHOME` と
+  `MKL_INTERFACE_LAYER` を ENV に書いた。残る差は `PERL5LIB`、`XDG_DATA_DIRS`、
+  `XML_CATALOG_FILES` で、準備の経路では使わない。
+
+残る項目。
+
+- p38 と HIF2α はイメージ内で準備していない。本計算は起動していない。linux/arm64 は未確認。
+- エンジンのイメージでインストール済みのパッケージに対して CPU 試験全体を実行すると、
+  `tests/test_gpu.py` の模擬試験 7 件が失敗する。同じ場所にある本物の `pytorch-cpu` が
+  試験用の `torch` より先に読み込まれるため。試験は変更していない。
+- cuFEP のイメージは activate なしで動き、`MKL_INTERFACE_LAYER` が未設定のままである。
+  cuFEP 側は変更していない。同じ MKL 版の BLAS を使う OpenFE の環境で、この変数の有無を
+  複素数の内積、ノルム、エルミート固有値で比べた範囲では値の差は出なかった。
+
+## 事前に分かっていた差異
 
 - OpenFE の検証済みの組合せは macOS のもの。linux-64 で同じ指定が解決できるかは未確認。
 - 現行の cuFEP イメージは OpenMM 8.6.1、RDKit 2026.03.1、OpenFF Toolkit 0.19.0 を使う。
